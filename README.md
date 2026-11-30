@@ -428,6 +428,8 @@ server; see [its development notes](python/README.md#14-development).
 See [docs/API.md](docs/API.md) for the complete API reference, and [DESIGN.md](DESIGN.md) for the
 protocol and the design decisions.
 
+[RELEASING.md](RELEASING.md) describes how both packages are published.
+
 ## License
 
 [MIT](LICENSE)

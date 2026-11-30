@@ -1,0 +1,90 @@
+name: Publish Python package
+
+# Pushing a tag like python-v0.1.0 publishes python/ to PyPI. Running the workflow by hand
+# (Actions → Publish Python package → Run workflow) publishes to TestPyPI instead.
+# Both use PyPI Trusted Publishing, so no API token is stored in the repository.
+
+on:
+  push:
+    tags: ['python-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      # The Python tests run against the Node.js server and client from this repository.
+      - run: npm ci
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Check that the tag matches the package version
+        if: github.ref_type == 'tag'
+        working-directory: python
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "python-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in python/pyproject.toml"
+            exit 1
+          fi
+      - run: pip install build twine
+      - run: python -m build
+        working-directory: python
+      - run: twine check --strict dist/*
+        working-directory: python
+      # Test what will be published: the built wheel, not the source tree.
+      - name: Test the built wheel
+        working-directory: python
+        run: |
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install dist/*.whl
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          /tmp/venv/bin/python -c "import gori, sys; sys.exit(gori.__version__ != '$version' and f'gori.__version__ is {gori.__version__}, but pyproject.toml says $version')"
+          cd tests && /tmp/venv/bin/python -m unittest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-dist
+          path: python/dist/
+          if-no-files-found: error
+
+  pypi:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/gori/
+    permissions:
+      id-token: write # for Trusted Publishing
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  testpypi:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/gori/
+    permissions:
+      id-token: write # for Trusted Publishing
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
