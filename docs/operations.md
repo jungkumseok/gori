@@ -25,7 +25,7 @@ registry.
 ```bash
 sudo useradd --system --home /var/lib/gori --shell /usr/sbin/nologin gori
 sudo mkdir -p /etc/gori /var/lib/gori
-sudo npm install -g gori
+sudo npm install -g gori-server
 command -v node                     # the Node.js binary, for the unit file
 readlink -f "$(command -v gori)"    # the gori script, for the unit file
 ```
@@ -237,9 +237,9 @@ beyond that, measure before you rely on it. Benchmarks and a soak test are on th
 
 1. Read the [changelog](../CHANGELOG.md). Until version 1.0, a minor version (0.2, 0.3) may
    include breaking changes.
-2. `sudo npm install -g gori@<version>`, then `sudo systemctl restart gori`. Agents reconnect.
-3. Upgrade the agents' `gori` package too. Clients and servers negotiate a wire protocol version
-   when they connect. A client whose protocol the server doesn't speak is refused with
+2. `sudo npm install -g gori-server@<version>`, then `sudo systemctl restart gori`. Agents reconnect.
+3. Upgrade the agents' client package too: `gori-server` on npm, `gori` on PyPI. Clients and
+   servers negotiate a wire protocol version when they connect. A client whose protocol the server doesn't speak is refused with
    `UNSUPPORTED_PROTOCOL` rather than misunderstood.
 
 ## Security checklist

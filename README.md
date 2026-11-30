@@ -45,12 +45,13 @@ gori is deliberately small. Before you choose it, know that:
 ## Install
 
 ```bash
-npm install gori
+npm install gori-server
 ```
 
-Requires Node.js 22 or later. The only dependency is `ws`. It works with `require('gori')` and with
-`import { PubsubClient } from 'gori'`, and ships TypeScript types. `gori gen-cert` also needs the
-`openssl` binary.
+The npm package is `gori-server`. It contains the server, the Node.js client and the `gori` CLI.
+It requires Node.js 22 or later, and its only dependency is `ws`. It works with
+`require('gori-server')` and with `import { PubsubClient } from 'gori-server'`, and ships
+TypeScript types. `gori gen-cert` also needs the `openssl` binary.
 
 For agents written in Python, there is an asyncio client (Python 3.10 or later). It connects to the
 same server:
@@ -101,7 +102,7 @@ right away. A client that only sends its fingerprint can be registered with
 
 ```js
 const fs = require('node:fs');
-const { PubsubClient } = require('gori');
+const { PubsubClient } = require('gori-server');
 
 const client = new PubsubClient({
   url: 'wss://hub.local:8443',
@@ -391,7 +392,7 @@ for the details.
 ## Server (programmatic)
 
 ```js
-const { PubsubServer } = require('gori');
+const { PubsubServer } = require('gori-server');
 
 const server = new PubsubServer({
   cert: fs.readFileSync('certs/server.pem'),

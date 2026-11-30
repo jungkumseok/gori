@@ -16,7 +16,7 @@ would call an LLM or do other work; gori doesn't care what happens inside them.
 ```bash
 mkdir gori-demo && cd gori-demo
 npm init -y
-npm install gori
+npm install gori-server
 ```
 
 ## 2. Make certificates
@@ -67,7 +67,7 @@ Both agents connect the same way, so start with a small helper, `connect.js`:
 ```js
 // connect.js: connects to the server as the agent whose certificate is certs/<name>.pem
 const fs = require('node:fs');
-const { PubsubClient } = require('gori');
+const { PubsubClient } = require('gori-server');
 
 module.exports = function connect(name, options = {}) {
   return new PubsubClient({
@@ -364,7 +364,7 @@ removes it again:
 ```js
 // spawn.js
 const fs = require('node:fs');
-const { generateCert } = require('gori');
+const { generateCert } = require('gori-server');
 const connect = require('./connect');
 
 async function main() {

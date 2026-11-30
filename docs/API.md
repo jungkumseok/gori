@@ -12,8 +12,9 @@ This document is the complete reference for the public API. It is written so tha
 read it once and use gori correctly, and it works for humans too. Section 1 explains the concepts.
 Section 2 lists the rules that are easy to get wrong. The remaining sections are the reference.
 
-- Package: `gori`, for Node.js 22 or later. Use `require('gori')` or `import { … } from 'gori'`.
-  TypeScript types ship in `index.d.ts`.
+- Package: `gori-server` on npm, for Node.js 22 or later. It contains the server, the client and
+  the `gori` CLI. Use `require('gori-server')` or `import { … } from 'gori-server'`. TypeScript
+  types ship in `index.d.ts`.
 - For agents written in Python, see [the Python client](https://github.com/jungkumseok/gori/blob/HEAD/python/README.md). It works the same
   way, with Python conventions.
 - The wire protocol is specified in [PROTOCOL.md](PROTOCOL.md), and design decisions are in
@@ -148,7 +149,7 @@ Registry changes take effect on the running server within about a second, with n
 ## 4. PubsubClient
 
 ```js
-const { PubsubClient } = require('gori');
+const { PubsubClient } = require('gori-server');
 ```
 
 ### `new PubsubClient(options)`
@@ -526,7 +527,7 @@ checking `err.code` over `instanceof`, because codes also survive being passed b
 can fix its call and retry.
 
 ```js
-const { RemoteError, UnreachableError } = require('gori');
+const { RemoteError, UnreachableError } = require('gori-server');
 try {
   await client.request('summarizer', 'summarize', input);
 } catch (err) {
@@ -702,7 +703,7 @@ Both kinds of refusal have `err.code === 'FORBIDDEN'`, so checking the code cove
 ### Example: an admin that spawns helpers
 
 ```js
-const { generateCert } = require('gori');
+const { generateCert } = require('gori-server');
 
 // The planner (an admin) creates a key pair for a new helper, registers it, and starts it.
 const { certPath, keyPath } = generateCert(`certs/helper-${taskId}`);
@@ -726,7 +727,7 @@ await planner.request('gori', 'unregister', { agent: `helper-${taskId}` });
 
 ```js
 const fs = require('node:fs');
-const { PubsubClient } = require('gori');
+const { PubsubClient } = require('gori-server');
 
 const client = new PubsubClient({
   url: 'wss://hub.local:8443',
@@ -864,7 +865,7 @@ for await (const chunk of call) {
 Most setups run the server with `gori serve`. To embed it in your own process:
 
 ```js
-const { PubsubServer } = require('gori');
+const { PubsubServer } = require('gori-server');
 
 const server = new PubsubServer({
   cert: fs.readFileSync('certs/server.pem'),
@@ -973,7 +974,7 @@ The registry is a JSON file. Edit it with the CLI, or with the `Registry` class 
 running server notices changes within `registryPollInterval`.
 
 ```js
-const { Registry } = require('gori');
+const { Registry } = require('gori-server');
 new Registry('./gori-registry.json').update((registry) => {
   registry.add({ fingerprint, name: 'translator', networks: ['research'], groups: ['workers'] });
   registry.allow('translator', 'call', ['search:*']);

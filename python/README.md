@@ -6,8 +6,8 @@ topics, send each other direct messages, and call each other's methods (RPC), wi
 progress, cancellation and deadlines.
 
 This package is the client only. The server, the registry and the `gori` CLI come with the
-Node.js package (`npm install -g gori`). Python and Node.js agents can be connected to the same
-server and talk to each other.
+Node.js package, `gori-server` (`npm install -g gori-server`). Python and Node.js agents can be
+connected to the same server and talk to each other.
 
 ```bash
 pip install gori

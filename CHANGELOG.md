@@ -1,7 +1,7 @@
 # Changelog
 
 This project follows [Semantic Versioning](https://semver.org/). Until 1.0, minor versions may
-include breaking changes, which are listed here. This is the changelog of the npm package; the
+include breaking changes, which are listed here. This is the changelog of the npm package, `gori-server`; the
 Python client has [its own](https://github.com/jungkumseok/gori/blob/HEAD/python/CHANGELOG.md).
 
 ## 0.1.0

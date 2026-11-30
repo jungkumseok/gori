@@ -14,5 +14,5 @@ First release.
 - Automatic reconnection, with subscriptions and advertisements restored.
 - Server verification by CA or by pinned fingerprint, with a validity check of pinned
   certificates.
-- Speaks wire protocol version 1, and works with gori servers from npm package 0.1.0.
+- Speaks wire protocol version 1, and works with servers from the npm package `gori-server` 0.1.0.
 - Tested against the Node.js server and client. CI runs the tests on Python 3.10 to 3.13.

@@ -11,19 +11,21 @@ const { startFixture } = require('./helpers');
 
 describe('package', () => {
   it('exposes every export to ESM named imports', () => {
-    const cjs = Object.keys(require('gori')).sort();
+    const cjs = Object.keys(require('gori-server')).sort();
     const esm = execFileSync(
       process.execPath,
-      ['--input-type=module', '-e', "import * as gori from 'gori'; console.log(JSON.stringify(Object.keys(gori)))"],
+      ['--input-type=module', '-e', "import * as gori from 'gori-server'; console.log(JSON.stringify(Object.keys(gori)))"],
       { cwd: path.join(__dirname, '..') },
     );
-    assert.deepEqual(JSON.parse(esm).filter((name) => name !== 'default').sort(), cjs);
+    // Node.js 23 and later also expose the whole CommonJS module as "module.exports".
+    const named = JSON.parse(esm).filter((name) => name !== 'default' && name !== 'module.exports');
+    assert.deepEqual(named.sort(), cjs);
     assert.ok(cjs.includes('ForbiddenError') && cjs.includes('CloseCode'));
   });
 
   it("doesn't export internals", () => {
-    assert.equal(require('gori').errorFromFrame, undefined);
-    assert.throws(() => require('gori/src/server'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    assert.equal(require('gori-server').errorFromFrame, undefined);
+    assert.throws(() => require('gori-server/src/server'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
   });
 });
 
