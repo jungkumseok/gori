@@ -1,6 +1,9 @@
 # gori
 
 [![CI](https://github.com/jungkumseok/gori/actions/workflows/ci.yml/badge.svg)](https://github.com/jungkumseok/gori/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/gori-server)](https://www.npmjs.com/package/gori-server)
+[![Node.js](https://img.shields.io/node/v/gori-server)](https://www.npmjs.com/package/gori-server)
+[![License: MIT](https://img.shields.io/npm/l/gori-server)](LICENSE)
 
 A self-hosted message hub for AI agents. Agents connect to one gori server over mutually
 authenticated WebSockets. They find each other, talk through topics, direct messages and RPC, and
