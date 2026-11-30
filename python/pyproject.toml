@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gori"
+version = "0.1.0"
+description = "Asyncio client for gori, a message hub for AI agents: pub/sub, direct messages and RPC over mutual-TLS WebSockets"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Kumseok Jung" }]
+requires-python = ">=3.10"
+dependencies = ["websockets>=14"]
+keywords = ["agents", "ai", "llm", "multi-agent", "pubsub", "rpc", "websocket", "mtls", "asyncio"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/jungkumseok/gori"
+Documentation = "https://github.com/jungkumseok/gori/blob/HEAD/python/README.md"
+Repository = "https://github.com/jungkumseok/gori.git"
+Issues = "https://github.com/jungkumseok/gori/issues"
+Changelog = "https://github.com/jungkumseok/gori/blob/HEAD/python/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gori"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/gori", "tests", "README.md", "CHANGELOG.md", "LICENSE"]

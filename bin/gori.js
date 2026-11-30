@@ -1,0 +1,329 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseArgs } = require('node:util');
+const { PubsubServer } = require('../src/server');
+const { Registry, defaultRegistryPath } = require('../src/registry');
+const { generateCert } = require('../src/certs');
+const P = require('../src/protocol');
+const { RULE_KINDS } = require('../src/permissions');
+
+const USAGE = `Usage: gori <command> [options]
+
+Commands:
+  register <cert.pem | fingerprint> --name <name> --network <net> [--network <net> ...] [--group <group> ...] [--admin] [--force]
+      Authorize a client certificate for one or more networks. --admin lets it manage the agents of
+      its network over the network, through the server agent "gori".
+  unregister <name | fingerprint | cert.pem>
+      Revoke a client. Connected sessions are dropped.
+  rekey <name> <new-cert.pem | fingerprint>
+      Move a client to a new certificate, keeping its name, networks, groups, rules and limits.
+      Sessions using the old certificate are dropped.
+  list [--json]
+      Show registered clients and groups.
+  show <name | fingerprint>
+      Show a client's groups, rules, effective permissions and limits.
+
+Permissions (allowlists; see README):
+  allow <name | @group> <kind> <pattern> [<pattern> ...] [--replace]
+  allow <name | @group> <kind> --any | --none
+      Add patterns to a rule. --any removes the rule (unrestricted), --none allows nothing.
+      kind: publish | subscribe (topics), call (<agent>:<method>), send (agents), from (agents
+      allowed to call or message this one). Agent patterns can be names or @group; * is a wildcard.
+  disallow <name | @group> <kind> <pattern> [<pattern> ...]
+      Remove patterns from a rule.
+  group join <group> <name> [<name> ...]
+  group leave <group> <name> [<name> ...]
+  group remove <group>
+      Manage group membership. A group needs no definition; "allow @group" gives it rules.
+  admin grant <name>
+  admin revoke <name>
+      Grant or revoke the admin privilege. Only possible offline.
+  limit <name> --rate <messages/s> --burst <n>
+  limit <name> --default
+      Set or clear a client's rate limit for events and requests.
+  fingerprint <cert.pem>
+      Print the SHA-256 fingerprint of a certificate.
+  gen-cert <out-prefix> [--cn <name>] [--san DNS:localhost,IP:127.0.0.1] [--days 365]
+      Create a self-signed certificate (<prefix>.pem, <prefix>-key.pem) with openssl.
+  serve --cert <server.pem> --key <server-key.pem> [--ca <ca.pem> [--require-ca]] [--host <host>] [--port 8443]
+        [--max-hops 8] [--rate 50 --burst 100] [--allow-expired]
+      Run the pub/sub server. --rate and --burst set the default rate limit per agent.
+      --allow-expired accepts client certificates outside their validity period.
+
+Common options:
+  --registry <file>   Registry file (default: $GORI_REGISTRY or ./gori-registry.json)
+  -h, --help          Show this help
+`;
+
+const OPTIONS = {
+  registry: { type: 'string' },
+  name: { type: 'string' },
+  network: { type: 'string', multiple: true },
+  force: { type: 'boolean' },
+  admin: { type: 'boolean' },
+  group: { type: 'string', multiple: true },
+  replace: { type: 'boolean' },
+  any: { type: 'boolean' },
+  none: { type: 'boolean' },
+  rate: { type: 'string' },
+  burst: { type: 'string' },
+  default: { type: 'boolean' },
+  json: { type: 'boolean' },
+  cn: { type: 'string' },
+  san: { type: 'string' },
+  days: { type: 'string' },
+  cert: { type: 'string' },
+  key: { type: 'string' },
+  ca: { type: 'string' },
+  'require-ca': { type: 'boolean' },
+  'allow-expired': { type: 'boolean' },
+  'max-hops': { type: 'string' },
+  host: { type: 'string' },
+  port: { type: 'string' },
+  help: { type: 'boolean', short: 'h' },
+};
+
+const COMMANDS = {
+  register,
+  unregister,
+  rekey,
+  list,
+  show,
+  allow,
+  disallow,
+  group,
+  admin,
+  limit,
+  fingerprint,
+  'gen-cert': genCert,
+  serve,
+};
+
+async function main(argv) {
+  const { values, positionals } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
+  const [command, ...args] = positionals;
+  if (values.help || !command) {
+    process.stdout.write(USAGE);
+    return;
+  }
+  const run = COMMANDS[command];
+  if (!run) throw new UsageError(`unknown command "${command}"`);
+  await run(args, values);
+}
+
+function register([certOrFingerprint], opts) {
+  if (!certOrFingerprint) throw new UsageError('register needs a certificate file or fingerprint');
+  if (!opts.name) throw new UsageError('register needs --name');
+  if (!opts.network?.length) throw new UsageError('register needs at least one --network');
+  const fingerprint = readFingerprint(certOrFingerprint);
+  const entry = editRegistry(opts, (registry) =>
+    registry.add(
+      { fingerprint, name: opts.name, networks: opts.network, groups: opts.group, admin: opts.admin || undefined },
+      { force: opts.force },
+    ),
+  );
+  const role = entry.admin ? ' as an admin' : '';
+  console.log(`registered "${entry.name}" (${entry.fingerprint})${role} in: ${entry.networks.join(', ')}`);
+  if (!P.normalizeFingerprint(certOrFingerprint)) warnAboutValidity(fs.readFileSync(certOrFingerprint));
+}
+
+function unregister([target], opts) {
+  if (!target) throw new UsageError('unregister needs a name, fingerprint or certificate file');
+  const key = fs.existsSync(target) ? readFingerprint(target) : target;
+  const entry = editRegistry(opts, (registry) => {
+    const removed = registry.remove(key);
+    if (!removed) throw new Error(`no registered client matches "${target}"`);
+    return removed;
+  });
+  console.log(`unregistered "${entry.name}" (${entry.fingerprint})`);
+}
+
+function rekey([target, certOrFingerprint], opts) {
+  if (!target || !certOrFingerprint) throw new UsageError('rekey needs a client name and a new certificate file or fingerprint');
+  const fingerprint = readFingerprint(certOrFingerprint);
+  const entry = editRegistry(opts, (registry) => registry.rekey(target, fingerprint));
+  console.log(`"${entry.name}" now uses certificate ${entry.fingerprint}`);
+  if (!P.normalizeFingerprint(certOrFingerprint)) warnAboutValidity(fs.readFileSync(certOrFingerprint));
+}
+
+function list(_args, opts) {
+  const registry = openRegistry(opts);
+  const entries = registry.list();
+  const groups = registry.listGroups();
+  if (opts.json) {
+    console.log(JSON.stringify({ clients: entries, groups }, null, 2));
+    return;
+  }
+  if (entries.length === 0) console.log('no registered clients');
+  for (const { name, fingerprint, networks, groups: memberOf, allow, admin } of entries) {
+    const extras = [
+      admin ? 'admin' : '',
+      memberOf.length > 0 ? `groups=${memberOf.join(',')}` : '',
+      allow ? 'rules' : '',
+    ].filter(Boolean);
+    console.log([name, fingerprint, networks.join(','), ...extras].join('\t'));
+  }
+  for (const { name, members, allow } of groups) {
+    console.log(`@${name}\tmembers=${members.join(',') || '-'}\t${JSON.stringify(allow)}`);
+  }
+}
+
+function show([target], opts) {
+  if (!target) throw new UsageError('show needs a name or fingerprint');
+  const registry = openRegistry(opts);
+  const entry = registry.resolve(target);
+  if (!entry) throw new Error(`no registered client matches "${target}"`);
+  const { rules } = registry.policy(entry.fingerprint);
+  console.log(`name:        ${entry.name}`);
+  console.log(`fingerprint: ${entry.fingerprint}`);
+  console.log(`networks:    ${entry.networks.join(', ')}`);
+  console.log(`admin:       ${entry.admin ? 'yes' : 'no'}`);
+  console.log(`groups:      ${entry.groups.join(', ') || '-'}`);
+  if (entry.registeredBy) {
+    const by = registry.get(entry.registeredBy);
+    console.log(`registered:  by ${by ? `"${by.name}" (${entry.registeredBy})` : entry.registeredBy}`);
+  }
+  console.log(`limits:      ${entry.limits ? `${entry.limits.rate}/s, burst ${entry.limits.burst}` : 'server default'}`);
+  console.log('effective permissions:');
+  for (const kind of RULE_KINDS) {
+    const patterns = rules[kind];
+    console.log(`  ${kind.padEnd(10)} ${patterns === undefined ? '(any)' : patterns.join(' ') || '(none)'}`);
+  }
+}
+
+function allow([subject, kind, ...patterns], opts) {
+  if (!subject || !kind) throw new UsageError('allow needs <name | @group> <kind> and patterns, --any or --none');
+  if (!opts.any && !opts.none && patterns.length === 0) throw new UsageError('allow needs patterns, --any or --none');
+  editRegistry(opts, (registry) => {
+    if (opts.any) registry.allow(subject, kind, null);
+    else if (opts.none) registry.allow(subject, kind, [], { replace: true });
+    else registry.allow(subject, kind, patterns, { replace: opts.replace });
+  });
+  console.log(`updated ${kind} rule of ${subject}`);
+}
+
+function disallow([subject, kind, ...patterns], opts) {
+  if (!subject || !kind || patterns.length === 0) throw new UsageError('disallow needs <name | @group> <kind> <pattern...>');
+  editRegistry(opts, (registry) => registry.disallow(subject, kind, patterns));
+  console.log(`updated ${kind} rule of ${subject}`);
+}
+
+function group([action, name, ...members], opts) {
+  if (!name) throw new UsageError('group needs join | leave | remove and a group name');
+  if (action !== 'join' && action !== 'leave' && action !== 'remove') throw new UsageError(`unknown group action "${action}"`);
+  if (action !== 'remove' && members.length === 0) throw new UsageError(`group ${action} needs at least one client`);
+  editRegistry(opts, (registry) => (action === 'remove' ? registry.removeGroup(name) : registry[action](name, members)));
+  console.log(`group ${name}: ${action} done`);
+}
+
+function admin([action, target], opts) {
+  if ((action !== 'grant' && action !== 'revoke') || !target) throw new UsageError('admin needs grant | revoke and a client name');
+  editRegistry(opts, (registry) => registry.setAdmin(target, action === 'grant'));
+  console.log(`${target} is ${action === 'grant' ? 'now' : 'no longer'} an admin`);
+}
+
+function limit([target], opts) {
+  if (!target) throw new UsageError('limit needs a client name');
+  if (!opts.default && (!opts.rate || !opts.burst)) throw new UsageError('limit needs --rate and --burst, or --default');
+  const limits = opts.default ? null : { rate: Number(opts.rate), burst: Number(opts.burst) };
+  editRegistry(opts, (registry) => registry.setLimits(target, limits));
+  console.log(`updated limits of ${target}`);
+}
+
+function fingerprint([certPath]) {
+  if (!certPath) throw new UsageError('fingerprint needs a certificate file');
+  console.log(P.fingerprintFromPem(fs.readFileSync(certPath)));
+}
+
+function genCert([prefix], opts) {
+  if (!prefix) throw new UsageError('gen-cert needs an output prefix');
+  const result = generateCert(prefix, {
+    commonName: opts.cn || path.basename(prefix),
+    subjectAltNames: opts.san ? opts.san.split(',') : [],
+    days: opts.days ? Number(opts.days) : 365,
+  });
+  console.log(`certificate: ${result.certPath}`);
+  console.log(`private key: ${result.keyPath}`);
+  console.log(`fingerprint: ${result.fingerprint}`);
+}
+
+async function serve(_args, opts) {
+  if (!opts.cert || !opts.key) throw new UsageError('serve needs --cert and --key');
+  if (Boolean(opts.rate) !== Boolean(opts.burst)) throw new UsageError('serve needs both --rate and --burst, or neither');
+  const rateLimit = opts.rate ? { rate: Number(opts.rate), burst: Number(opts.burst) } : undefined;
+  if (rateLimit && !(Number.isFinite(rateLimit.rate) && rateLimit.rate > 0 && Number.isSafeInteger(rateLimit.burst) && rateLimit.burst > 0)) {
+    throw new UsageError('--rate must be a positive number and --burst a positive integer');
+  }
+  const maxHops = opts['max-hops'] === undefined ? undefined : Number(opts['max-hops']);
+  if (maxHops !== undefined && !(Number.isSafeInteger(maxHops) && maxHops >= 0)) throw new UsageError('--max-hops must be a non-negative integer');
+  const server = new PubsubServer({
+    cert: fs.readFileSync(opts.cert),
+    key: fs.readFileSync(opts.key),
+    ca: opts.ca ? fs.readFileSync(opts.ca) : undefined,
+    requireCA: Boolean(opts['require-ca']),
+    checkExpiry: !opts['allow-expired'],
+    ...(rateLimit && { rateLimit }),
+    ...(maxHops !== undefined && { maxHops }),
+    host: opts.host,
+    port: opts.port ? Number(opts.port) : 8443,
+    registryPath: opts.registry || defaultRegistryPath(),
+  });
+  const log = (msg) => console.log(`${new Date().toISOString()} ${msg}`);
+  server.on('connect', ({ name, network, certExpiresAt }) =>
+    log(`connect ${name} network=${network} cert-expires=${new Date(certExpiresAt).toISOString()}`),
+  );
+  server.on('disconnect', ({ name, network, code }) => log(`disconnect ${name} network=${network} code=${code}`));
+  server.on('registryReload', () => log('registry reloaded'));
+  server.on('registryChange', ({ by, network, method, agents }) =>
+    log(`registry ${method} by ${by.name} network=${network}: ${agents.join(', ')}`),
+  );
+  server.on('denied', ({ name, network, code, message }) => log(`denied ${name} network=${network} ${code}: ${message}`));
+  server.on('error', (err) => log(`error: ${err.message}`));
+  const { address, port } = await server.listen();
+  const host = address.includes(':') ? `[${address}]` : address;
+  log(`listening on wss://${host}:${port} (registry: ${server.registry.file})`);
+  process.on('SIGHUP', () => server.reloadRegistry());
+  const stop = () => {
+    log('shutting down');
+    server.close().then(() => process.exit(0));
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+}
+
+/** Prints a certificate's expiry, with a warning when it can't connect now or will soon stop. */
+function warnAboutValidity(pem) {
+  const validity = P.certValidity(pem);
+  const until = new Date(validity.notAfter).toISOString();
+  const invalid = P.checkValidity(validity);
+  if (invalid === 'CERT_EXPIRED') console.error(`warning: this certificate expired at ${until}; the server will refuse it`);
+  else if (invalid) console.error(`warning: this certificate is not valid until ${new Date(validity.notBefore).toISOString()}`);
+  else if (validity.notAfter - Date.now() < 30 * 86_400_000) console.error(`warning: this certificate expires soon, at ${until}`);
+  else console.log(`certificate valid until ${until}`);
+}
+
+function openRegistry(opts) {
+  return new Registry(opts.registry || defaultRegistryPath()).load();
+}
+
+/** Loads, changes and saves the registry under its lock, so a running server's changes aren't lost. */
+function editRegistry(opts, change) {
+  return new Registry(opts.registry || defaultRegistryPath()).update(change);
+}
+
+function readFingerprint(value) {
+  const fp = P.normalizeFingerprint(value);
+  if (fp) return fp;
+  return P.fingerprintFromPem(fs.readFileSync(value));
+}
+
+class UsageError extends Error {}
+
+main(process.argv.slice(2)).catch((err) => {
+  console.error(`gori: ${err.message}`);
+  if (err instanceof UsageError) console.error('Run "gori --help" for usage.');
+  process.exit(1);
+});

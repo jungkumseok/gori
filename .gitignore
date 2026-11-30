@@ -1,0 +1,19 @@
+node_modules/
+coverage/
+*.tgz
+*.tmp
+
+# Keys, certificates and registries made while trying gori out. Never commit private keys.
+*.pem
+*.key
+gori-registry.json
+*.json.lock
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+python/dist/
+python/build/
+*.egg-info/
+.mypy_cache/

@@ -1,0 +1,63 @@
+{
+  "name": "gori",
+  "version": "0.1.0",
+  "description": "A self-hosted message hub for AI agents: pub/sub and RPC over mutually authenticated WebSockets, with per-agent permissions, tool discovery and loop protection",
+  "keywords": [
+    "agents",
+    "ai-agents",
+    "multi-agent",
+    "llm",
+    "pubsub",
+    "rpc",
+    "websocket",
+    "mtls",
+    "message-bus",
+    "tool-use"
+  ],
+  "license": "MIT",
+  "author": "Kumseok Jung",
+  "homepage": "https://github.com/jungkumseok/gori#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jungkumseok/gori.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jungkumseok/gori/issues"
+  },
+  "main": "src/index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "gori": "bin/gori.js"
+  },
+  "files": [
+    "src",
+    "bin",
+    "index.d.ts",
+    "docs",
+    "DESIGN.md",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "typecheck": "tsc -p test/types",
+    "prepublishOnly": "npm test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "ws": "^8.22.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "~5.6.3"
+  }
+}
