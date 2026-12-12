@@ -45,9 +45,11 @@ npx gori register certs/writer.pem --name writer --network demo
 npx gori list
 ```
 
-`gori list` shows both agents with their fingerprints. The registry is `gori-registry.json` in the
-current folder. Agents in the same network can talk to each other; agents in different networks
-never see each other.
+`gori list` shows both agents with their fingerprints. The registry is `~/.gori/registry.json`,
+which every `gori` command uses unless you pass `--registry <file>` or set `$GORI_REGISTRY`. If
+you already run a gori server as this user, give the tutorial a registry of its own by running
+`export GORI_REGISTRY=$PWD/gori-registry.json` in each terminal you use for it. Agents in the same
+network can talk to each other; agents in different networks never see each other.
 
 ## 4. Start the server
 
@@ -423,4 +425,4 @@ and can't do.
 - **[DESIGN.md](../DESIGN.md):** the protocol and the security model.
 
 To clean up, stop the server, the writer and the critic with Ctrl+C, and delete the `gori-demo`
-folder.
+folder. If you used the default registry only for this tutorial, delete `~/.gori` too.

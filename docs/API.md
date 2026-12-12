@@ -121,7 +121,7 @@ npx gori gen-cert certs/writer          # writes certs/writer.pem and certs/writ
 # Authorize the agent's certificate, by file or by fingerprint
 npx gori register certs/writer.pem --name writer --network research
 
-# Run the server (it reads ./gori-registry.json, or $GORI_REGISTRY, or --registry <file>)
+# Run the server (it reads ~/.gori/registry.json, or $GORI_REGISTRY, or --registry <file>)
 npx gori serve --cert certs/server.pem --key certs/server-key.pem --port 8443
 ```
 
@@ -884,7 +884,7 @@ await server.listen();
 | `ca` | — | CA certificate(s) for client certificates. Only used with `requireCA`. |
 | `requireCA` | `false` | Also require client certificates to chain to `ca`. They must still be registered. |
 | `checkExpiry` | `true` | Refuse client certificates outside their validity period, and close connections (code `4001`) whose certificate expires. Checked on connect and at every heartbeat. |
-| `registryPath` | `$GORI_REGISTRY` or `./gori-registry.json` | The registry file. |
+| `registryPath` | `$GORI_REGISTRY` or `~/.gori/registry.json` | The registry file. |
 | `registryPollInterval` | `1000` | How often (ms) to check the registry file for changes. |
 | `maxHops` | `8` | The hop limit for events and requests. |
 | `rateLimit` | `{ rate: 50, burst: 100 }` | The default per-agent rate limit for events, requests, advertisements and `agents()` calls. `false` disables it. Registry `limits` override it per agent. |
@@ -992,7 +992,7 @@ new Registry('./gori-registry.json').update((registry) => {
 
 | Method | Description |
 |---|---|
-| `new Registry(file?)` | `file` defaults to `$GORI_REGISTRY` or `./gori-registry.json`. |
+| `new Registry(file?)` | `file` defaults to `$GORI_REGISTRY` or `~/.gori/registry.json`. |
 | `load(): this` | Reads the file. A missing file is treated as an empty registry. Throws on invalid content. |
 | `save()` | Writes the file atomically (temp file, then rename). |
 | `get(fingerprint)`, `getByName(name)`, `resolve(nameOrFingerprint)` | Look up an entry. Return `undefined` if there's no match. |
@@ -1058,6 +1058,8 @@ accepts `--registry <file>`.
 | `group join <group> <name…>` / `group leave <group> <name…>` / `group remove <group>` | Group membership. |
 | `limit <name> --rate <n> --burst <n>` / `limit <name> --default` | Per-agent rate limit. |
 | `serve --cert <pem> --key <pem> [--port 8443] [--host <addr>] [--ca <pem> [--require-ca]] [--max-hops <n>] [--rate <n> --burst <n>] [--allow-expired]` | Runs the server. `--rate` and `--burst` set the default rate limit per agent. `--allow-expired` turns off the certificate expiry check. It logs connections, disconnections, reloads, denials and changes made through `gori`. `SIGHUP` reloads the registry; `SIGINT` and `SIGTERM` shut down gracefully. |
+| `service install <serve options> [--service <name>] [--force]` | Installs the server as a systemd service that runs `serve` with these options as the current user, enables it at boot and starts it. Run it as a normal user; it uses `sudo` where needed. Running it again replaces the options. See [Install as a service](operations.md#install-as-a-service). |
+| `service uninstall \| status [--service <name>]` / `service print <serve options>` | Removes the service (keeping the registry and certificates), shows its status and log, or prints the unit file without installing it. |
 
 Examples of rules:
 
@@ -1082,7 +1084,7 @@ gori show writer
 | `normalizeFingerprint(value)` | Turns `AB:CD:…` or uppercase hex into lowercase hex. Returns `null` if the value isn't a fingerprint. |
 | `inboxOf(fingerprint)` | `'_inbox.' + fingerprint`. |
 | `compileSchema(schema)` | The built-in validator: returns `(value) => string[] \| null`. |
-| `defaultRegistryPath()` | `$GORI_REGISTRY` or `./gori-registry.json`. |
+| `defaultRegistryPath()` | `$GORI_REGISTRY`, otherwise `~/.gori/registry.json` (an absolute path). |
 | `PROTOCOL_VERSION` | The wire protocol version this client speaks (`1`). |
 | `CloseCode` | `{ NORMAL: 1000, GOING_AWAY: 1001, SUPERSEDED: 4000, EXPIRED: 4001, REVOKED: 4003 }` |
 | Error classes | `GoriError`, `AuthError`, `NotConnectedError`, `ConnectionClosedError`, `TimeoutError`, `UnreachableError`, `RemoteError`, `CancelledError`, `ForbiddenError`, `LimitError` |

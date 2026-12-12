@@ -19,8 +19,59 @@ For a first try on your own machine, start with [Getting started](getting-starte
 
 ## Install as a service
 
-These steps assume Linux with systemd. The server runs as its own unprivileged user, which owns the
-registry.
+On Linux with systemd, there are two ways to make the server start at boot and restart if it
+crashes:
+
+- **`gori service install`:** one command, and the server runs as your own user. This is the
+  simplest choice when the machine, or at least the account, is there for gori.
+- **A dedicated system user, set up by hand:** the server can then reach only its own files. Prefer
+  this on a machine that other people or services share.
+
+### With `gori service install`
+
+Run it as your normal user, not as root; it calls `sudo` for the steps that need root. It takes the
+same options as `gori serve`:
+
+```bash
+npm install -g gori-server
+mkdir -p ~/gori && cd ~/gori
+gori gen-cert server --cn hub.example.com --san DNS:hub.example.com --days 825
+gori service install --cert server.pem --key server-key.pem --port 8443
+```
+
+It then:
+
+1. **Checks what the server will need:** that the certificate and key belong together, and that
+   the registry can be read. It warns if the server certificate expires within 30 days.
+2. **Writes `/etc/systemd/system/gori.service`,** which runs `gori serve` with your options as
+   you. It uses absolute paths for `node`, gori itself, the certificate, the key and the registry,
+   so the service doesn't depend on your shell's `PATH` or current folder, and it works with nvm.
+   The unit is sandboxed: the file system is read-only except for the registry's folder. Below
+   port 1024, it gets the one capability it needs to listen there.
+3. **Enables and starts it,** and checks that it is running. If it isn't, it prints the server's
+   log, for example to show that the port is taken.
+
+The registry is the one in `--registry` or `$GORI_REGISTRY`, otherwise `~/.gori/registry.json`,
+as for every other command. With the default, the `gori` commands you run as yourself change the
+registry the service uses, with no options needed.
+
+```bash
+gori service status                                        # systemctl status and recent log lines
+gori service print --cert server.pem --key server-key.pem  # the unit file, without installing it
+gori service uninstall                                     # keeps the registry and certificates
+```
+
+- **Changing options:** run `gori service install` again with the new options. It replaces the
+  unit and restarts the server. Do the same after anything that changes a path in the unit: moving
+  the files, or upgrading Node.js with nvm and removing the old version.
+- **More than one server:** `--service <name>` installs, shows or removes `<name>.service` instead
+  of `gori.service`. Give each server its own port and registry.
+- **Other units:** it won't replace or remove a unit file it didn't write, such as one set up by
+  hand as below, unless you pass `--force`.
+
+### With a dedicated user
+
+The server runs as its own unprivileged user, which owns the registry.
 
 ```bash
 sudo useradd --system --home /var/lib/gori --shell /usr/sbin/nologin gori
@@ -53,7 +104,7 @@ User=gori
 Group=gori
 Environment=GORI_REGISTRY=/var/lib/gori/registry.json
 # Use the two paths printed above. Naming node explicitly avoids depending on PATH.
-ExecStart=/usr/bin/node /usr/lib/node_modules/gori/bin/gori.js serve --cert /etc/gori/server.pem --key /etc/gori/server-key.pem --port 8443
+ExecStart=/usr/bin/node /usr/lib/node_modules/gori-server/bin/gori.js serve --cert /etc/gori/server.pem --key /etc/gori/server-key.pem --port 8443
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
@@ -74,9 +125,9 @@ sudo systemctl enable --now gori
 journalctl -u gori -f
 ```
 
-Some notes:
+Some notes, for either way:
 - **Ports below 1024:** to listen on 443 directly, add `AmbientCapabilities=CAP_NET_BIND_SERVICE`,
-  or put a proxy in front (see below).
+  or put a proxy in front (see below). `gori service install` adds it when the port needs it.
 - **Stopping:** `SIGTERM` (for example `systemctl stop`) closes every connection with code `1001`,
   waits up to a second, and exits. Agents reconnect when the server comes back.
 - **Reloading:** `systemctl reload gori` sends `SIGHUP`, which makes the server re-read the
@@ -88,8 +139,9 @@ Some notes:
 
 ## Manage the registry on a running server
 
-Run the CLI as the `gori` user with the same registry path, so that file ownership and permissions
-stay right. A shell alias helps:
+Run the CLI as the user the service runs as, with the same registry path, so that file ownership
+and permissions stay right. After `gori service install`, that is you, with the registry you
+installed it with. With a dedicated `gori` user, a shell alias helps:
 
 ```bash
 alias gori-admin='sudo -u gori GORI_REGISTRY=/var/lib/gori/registry.json gori'

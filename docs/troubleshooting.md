@@ -37,8 +37,10 @@ For how things are meant to work, see the [API reference](API.md).
 ### Registered, but still `UNREGISTERED`
 
 The server and the CLI are probably using different registry files. Without `--registry` or
-`$GORI_REGISTRY`, both use `gori-registry.json` in the current directory, so running them from
-different folders gives two different registries.
+`$GORI_REGISTRY`, both use `~/.gori/registry.json` in the home folder of the user that runs them,
+so running them as different users, or with `$GORI_REGISTRY` set in only one shell, gives two
+different registries. Before version 0.2 the default was `gori-registry.json` in the current
+folder; the CLI warns when it finds one there, because it is now ignored.
 - **Find the server's file:** it prints it at startup, in
   `listening on wss://… (registry: /path/to/registry.json)`.
 - **Use the same file with the CLI:**

@@ -4,6 +4,23 @@ This project follows [Semantic Versioning](https://semver.org/). Until 1.0, mino
 include breaking changes, which are listed here. This is the changelog of the npm package, `gori-server`; the
 Python client has [its own](https://github.com/jungkumseok/gori/blob/HEAD/python/CHANGELOG.md).
 
+## Unreleased
+
+Breaking:
+
+- **The default registry is now `~/.gori/registry.json`,** instead of `gori-registry.json` in the
+  current folder. `$GORI_REGISTRY` and `--registry` still take precedence. This applies to the CLI,
+  `gori serve`, `PubsubServer` and `new Registry()`. A new registry folder is created readable by
+  its owner only. The CLI warns when it finds a `gori-registry.json` in the current folder,
+  because that file is now ignored. To keep using one, move it to `~/.gori/registry.json`, or pass
+  `--registry gori-registry.json`.
+
+Added:
+
+- `gori service install`: runs the server as a systemd service that starts at boot, as the current
+  user. It takes the same options as `gori serve`, checks them first, and uses `sudo` only where
+  needed. `gori service uninstall`, `status` and `print` go with it.
+
 ## 0.1.0
 
 First release.

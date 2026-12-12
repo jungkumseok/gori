@@ -166,3 +166,49 @@ describe('cli', () => {
     assert.match(result.stderr, /both --rate and --burst/);
   });
 });
+
+describe('default registry', () => {
+  let home;
+  let work;
+  /** Runs the CLI with no registry option or $GORI_REGISTRY, in `work`, with HOME set to `home`. */
+  function goriAtHome(...args) {
+    const env = { ...process.env, HOME: home };
+    delete env.GORI_REGISTRY;
+    return new Promise((resolve) => {
+      execFile(process.execPath, [BIN, ...args], { cwd: work, env }, (err, stdout, stderr) =>
+        resolve({ code: err ? err.code : 0, stdout, stderr }),
+      );
+    });
+  }
+
+  before(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'gori-home-'));
+    work = fs.mkdtempSync(path.join(os.tmpdir(), 'gori-work-'));
+  });
+  after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it('is ~/.gori/registry.json, in a private folder', async () => {
+    const result = await goriAtHome('register', fp('d'), '--name', 'writer', '--network', 'n');
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    const file = path.join(home, '.gori', 'registry.json');
+    assert.equal(new Registry(file).load().getByName('writer').fingerprint, fp('d'));
+    assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(fs.existsSync(path.join(work, 'gori-registry.json')), false);
+  });
+
+  it('warns about a gori-registry.json left in the current folder', async () => {
+    fs.writeFileSync(path.join(work, 'gori-registry.json'), '{"version":1,"clients":{}}\n');
+    const list = await goriAtHome('list');
+    assert.equal(list.code, 0, list.stderr);
+    assert.match(list.stdout, /^writer\t/m, 'still uses ~/.gori/registry.json');
+    assert.match(list.stderr, /ignoring gori-registry\.json in this folder; the default registry is now .*\.gori\/registry\.json/);
+    const explicit = await goriAtHome('list', '--registry', 'gori-registry.json');
+    assert.equal(explicit.stderr, '');
+    assert.match(explicit.stdout, /no registered clients/);
+  });
+});

@@ -2,13 +2,16 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const tls = require('node:tls');
 const { parseArgs } = require('node:util');
 const { PubsubServer } = require('../src/server');
 const { Registry, defaultRegistryPath } = require('../src/registry');
 const { generateCert } = require('../src/certs');
 const P = require('../src/protocol');
 const { RULE_KINDS } = require('../src/permissions');
+const Service = require('../src/service');
 
 const USAGE = `Usage: gori <command> [options]
 
@@ -52,9 +55,15 @@ Permissions (allowlists; see README):
         [--max-hops 8] [--rate 50 --burst 100] [--allow-expired]
       Run the pub/sub server. --rate and --burst set the default rate limit per agent.
       --allow-expired accepts client certificates outside their validity period.
+  service install <serve options> [--service gori] [--force]
+  service uninstall | status [--service gori]
+  service print <serve options>
+      Run the server as a systemd service that starts at boot, as the current user (Linux).
+      Run it as your normal user; it uses sudo where needed. install takes the same options as
+      serve, and running it again replaces them. print shows the unit file without installing.
 
 Common options:
-  --registry <file>   Registry file (default: $GORI_REGISTRY or ./gori-registry.json)
+  --registry <file>   Registry file (default: $GORI_REGISTRY, otherwise ~/.gori/registry.json)
   -h, --help          Show this help
 `;
 
@@ -83,6 +92,7 @@ const OPTIONS = {
   'max-hops': { type: 'string' },
   host: { type: 'string' },
   port: { type: 'string' },
+  service: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 };
 
@@ -100,6 +110,7 @@ const COMMANDS = {
   fingerprint,
   'gen-cert': genCert,
   serve,
+  service,
 };
 
 async function main(argv) {
@@ -250,15 +261,23 @@ function genCert([prefix], opts) {
   console.log(`fingerprint: ${result.fingerprint}`);
 }
 
-async function serve(_args, opts) {
-  if (!opts.cert || !opts.key) throw new UsageError('serve needs --cert and --key');
-  if (Boolean(opts.rate) !== Boolean(opts.burst)) throw new UsageError('serve needs both --rate and --burst, or neither');
+/** Checks the options of `serve`, which `service install` shares, and returns the parsed numbers. */
+function serveConfig(opts, command) {
+  if (!opts.cert || !opts.key) throw new UsageError(`${command} needs --cert and --key`);
+  if (Boolean(opts.rate) !== Boolean(opts.burst)) throw new UsageError(`${command} needs both --rate and --burst, or neither`);
   const rateLimit = opts.rate ? { rate: Number(opts.rate), burst: Number(opts.burst) } : undefined;
   if (rateLimit && !(Number.isFinite(rateLimit.rate) && rateLimit.rate > 0 && Number.isSafeInteger(rateLimit.burst) && rateLimit.burst > 0)) {
     throw new UsageError('--rate must be a positive number and --burst a positive integer');
   }
   const maxHops = opts['max-hops'] === undefined ? undefined : Number(opts['max-hops']);
   if (maxHops !== undefined && !(Number.isSafeInteger(maxHops) && maxHops >= 0)) throw new UsageError('--max-hops must be a non-negative integer');
+  const port = opts.port === undefined ? 8443 : Number(opts.port);
+  if (!(Number.isSafeInteger(port) && port >= 0 && port <= 65535)) throw new UsageError('--port must be a port number');
+  return { rateLimit, maxHops, port };
+}
+
+async function serve(_args, opts) {
+  const { rateLimit, maxHops, port: listenPort } = serveConfig(opts, 'serve');
   const server = new PubsubServer({
     cert: fs.readFileSync(opts.cert),
     key: fs.readFileSync(opts.key),
@@ -268,8 +287,8 @@ async function serve(_args, opts) {
     ...(rateLimit && { rateLimit }),
     ...(maxHops !== undefined && { maxHops }),
     host: opts.host,
-    port: opts.port ? Number(opts.port) : 8443,
-    registryPath: opts.registry || defaultRegistryPath(),
+    port: listenPort,
+    registryPath: registryPath(opts),
   });
   const log = (msg) => console.log(`${new Date().toISOString()} ${msg}`);
   server.on('connect', ({ name, network, certExpiresAt }) =>
@@ -294,6 +313,52 @@ async function serve(_args, opts) {
   process.once('SIGTERM', stop);
 }
 
+function service([action], opts) {
+  const name = opts.service || 'gori';
+  if (action === 'uninstall') return Service.uninstall({ service: name, force: opts.force });
+  if (action === 'status') return Service.status({ service: name });
+  if (action !== 'install' && action !== 'print') throw new UsageError('service needs install, uninstall, status or print');
+
+  const { port } = serveConfig(opts, `service ${action}`);
+  if (port === 0) throw new UsageError(`service ${action} needs a fixed --port`);
+  // Check now what the server checks when it starts, rather than leave it in a restart loop.
+  const files = { cert: path.resolve(opts.cert), key: path.resolve(opts.key), ca: opts.ca && path.resolve(opts.ca) };
+  const cert = fs.readFileSync(files.cert);
+  try {
+    tls.createSecureContext({ cert, key: fs.readFileSync(files.key), ca: files.ca && fs.readFileSync(files.ca) });
+  } catch (err) {
+    throw new Error(`the server certificate, key or CA can't be used: ${err.message}`);
+  }
+  const registry = path.resolve(registryPath(opts));
+  new Registry(registry).load();
+
+  const serveArgs = ['--cert', files.cert, '--key', files.key];
+  if (files.ca) serveArgs.push('--ca', files.ca);
+  if (opts['require-ca']) serveArgs.push('--require-ca');
+  if (opts.host) serveArgs.push('--host', opts.host);
+  serveArgs.push('--port', String(port));
+  if (opts['max-hops'] !== undefined) serveArgs.push('--max-hops', opts['max-hops']);
+  if (opts.rate) serveArgs.push('--rate', opts.rate, '--burst', opts.burst);
+  if (opts['allow-expired']) serveArgs.push('--allow-expired');
+  const unit = Service.renderUnit({
+    user: os.userInfo().username,
+    node: process.execPath, // absolute, so the service doesn't depend on PATH (or nvm)
+    script: fs.realpathSync(__filename),
+    serveArgs,
+    registry,
+    port,
+    files: Object.values(files).filter(Boolean),
+  });
+  if (action === 'print') {
+    process.stdout.write(unit);
+    return;
+  }
+  const validity = P.certValidity(cert);
+  if (P.checkValidity(validity)) console.error('warning: the server certificate is not valid now; agents will refuse to connect');
+  else if (validity.notAfter - Date.now() < 30 * 86_400_000) console.error(`warning: the server certificate expires soon, at ${new Date(validity.notAfter).toISOString()}`);
+  Service.install({ service: name, unit, registry, force: opts.force });
+}
+
 /** Prints a certificate's expiry, with a warning when it can't connect now or will soon stop. */
 function warnAboutValidity(pem) {
   const validity = P.certValidity(pem);
@@ -305,13 +370,29 @@ function warnAboutValidity(pem) {
   else console.log(`certificate valid until ${until}`);
 }
 
+/**
+ * The registry file to use. Before 0.2, the default was gori-registry.json in the current folder;
+ * warns about one left there, which would otherwise be silently ignored.
+ */
+function registryPath(opts) {
+  if (opts.registry) return opts.registry;
+  const file = defaultRegistryPath();
+  if (!process.env.GORI_REGISTRY && fs.existsSync('gori-registry.json') && path.resolve('gori-registry.json') !== path.resolve(file)) {
+    console.error(
+      `warning: ignoring gori-registry.json in this folder; the default registry is now ${file}.\n` +
+        `  Move it there, or pass --registry gori-registry.json to keep using it.`,
+    );
+  }
+  return file;
+}
+
 function openRegistry(opts) {
-  return new Registry(opts.registry || defaultRegistryPath()).load();
+  return new Registry(registryPath(opts)).load();
 }
 
 /** Loads, changes and saves the registry under its lock, so a running server's changes aren't lost. */
 function editRegistry(opts, change) {
-  return new Registry(opts.registry || defaultRegistryPath()).update(change);
+  return new Registry(registryPath(opts)).update(change);
 }
 
 function readFingerprint(value) {

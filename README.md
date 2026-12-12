@@ -96,10 +96,14 @@ npx gori list
 npx gori serve --cert certs/server.pem --key certs/server-key.pem --port 8443
 ```
 
-The registry is `./gori-registry.json`, or the path in `$GORI_REGISTRY`, or `--registry <file>`.
+The registry is `~/.gori/registry.json`, or the path in `$GORI_REGISTRY`, or `--registry <file>`.
 The server reloads the file when it changes. Running `gori unregister writer` disconnects the writer
 right away. A client that only sends its fingerprint can be registered with
 `gori register <fingerprint> …`.
+
+To run it as a systemd service that starts at boot, use the same options with
+`gori service install` instead of `gori serve`; see
+[Install as a service](docs/operations.md#install-as-a-service).
 
 ## Client
 

@@ -88,7 +88,7 @@ export interface PubsubServerOptions {
   requireCA?: boolean;
   port?: number;
   host?: string;
-  /** Default: $GORI_REGISTRY or ./gori-registry.json */
+  /** Default: $GORI_REGISTRY or ~/.gori/registry.json */
   registryPath?: string;
   maxPayload?: number;
   heartbeatInterval?: number;

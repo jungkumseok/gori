@@ -2,17 +2,18 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const P = require('./protocol');
 const { RULE_KINDS, Policy, checkRules } = require('./permissions');
 
-const DEFAULT_REGISTRY_PATH = 'gori-registry.json';
 const REGISTRY_VERSION = 1;
 /** A lock file older than this is left over from a crashed process, and is taken over. */
 const STALE_LOCK_MS = 10_000;
 
+/** The registry file used when none is given: $GORI_REGISTRY, otherwise ~/.gori/registry.json. */
 function defaultRegistryPath() {
-  return process.env.GORI_REGISTRY || DEFAULT_REGISTRY_PATH;
+  return process.env.GORI_REGISTRY || path.join(os.homedir(), '.gori', 'registry.json');
 }
 
 /**
@@ -115,7 +116,7 @@ class Registry {
       retired: this._retired.size > 0 ? Object.fromEntries(this._retired) : undefined,
     };
     const json = JSON.stringify(data, null, 2) + '\n';
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
     // Keep the file's permissions; a new file is readable by its owner only.
     let mode = 0o600;
     try {
@@ -146,7 +147,7 @@ class Registry {
    */
   withLock(fn, { timeout = 5_000 } = {}) {
     const lock = `${this.file}.lock`;
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const deadline = Date.now() + timeout;
     for (;;) {
       try {
