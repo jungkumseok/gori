@@ -4,7 +4,7 @@ This project follows [Semantic Versioning](https://semver.org/). Until 1.0, mino
 include breaking changes, which are listed here. This is the changelog of the npm package, `gori-server`; the
 Python client has [its own](https://github.com/jungkumseok/gori/blob/HEAD/python/CHANGELOG.md).
 
-## Unreleased
+## 0.3.0
 
 Added:
 
