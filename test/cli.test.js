@@ -151,7 +151,7 @@ describe('cli', () => {
       }).connect();
       assert.equal(client.name, 'writer');
       await client.close();
-      assert.match(output, /connect writer network=research cert-expires=/);
+      assert.match(output, /connect writer network=research from=127\.0\.0\.1 cert-expires=/);
     } finally {
       const exited = new Promise((resolve) => child.once('exit', resolve));
       child.kill('SIGTERM');

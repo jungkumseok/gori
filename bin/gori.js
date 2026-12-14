@@ -52,9 +52,11 @@ Permissions (allowlists; see README):
   gen-cert <out-prefix> [--cn <name>] [--san DNS:localhost,IP:127.0.0.1] [--days 365]
       Create a self-signed certificate (<prefix>.pem, <prefix>-key.pem) with openssl.
   serve --cert <server.pem> --key <server-key.pem> [--ca <ca.pem> [--require-ca]] [--host <host>] [--port 8443]
-        [--max-hops 8] [--rate 50 --burst 100] [--allow-expired]
+        [--max-hops 8] [--rate 50 --burst 100] [--allow-expired] [--proxy-protocol]
       Run the pub/sub server. --rate and --burst set the default rate limit per agent.
       --allow-expired accepts client certificates outside their validity period.
+      --proxy-protocol expects a PROXY protocol header from a proxy in front (nginx: proxy_protocol on;)
+      on every connection, and logs the client addresses it carries.
   service install <serve options> [--service gori] [--force]
   service uninstall | status [--service gori]
   service print <serve options>
@@ -89,6 +91,7 @@ const OPTIONS = {
   ca: { type: 'string' },
   'require-ca': { type: 'boolean' },
   'allow-expired': { type: 'boolean' },
+  'proxy-protocol': { type: 'boolean' },
   'max-hops': { type: 'string' },
   host: { type: 'string' },
   port: { type: 'string' },
@@ -284,6 +287,7 @@ async function serve(_args, opts) {
     ca: opts.ca ? fs.readFileSync(opts.ca) : undefined,
     requireCA: Boolean(opts['require-ca']),
     checkExpiry: !opts['allow-expired'],
+    proxyProtocol: Boolean(opts['proxy-protocol']),
     ...(rateLimit && { rateLimit }),
     ...(maxHops !== undefined && { maxHops }),
     host: opts.host,
@@ -291,8 +295,8 @@ async function serve(_args, opts) {
     registryPath: registryPath(opts),
   });
   const log = (msg) => console.log(`${new Date().toISOString()} ${msg}`);
-  server.on('connect', ({ name, network, certExpiresAt }) =>
-    log(`connect ${name} network=${network} cert-expires=${new Date(certExpiresAt).toISOString()}`),
+  server.on('connect', ({ name, network, certExpiresAt, address }) =>
+    log(`connect ${name} network=${network} from=${address} cert-expires=${new Date(certExpiresAt).toISOString()}`),
   );
   server.on('disconnect', ({ name, network, code }) => log(`disconnect ${name} network=${network} code=${code}`));
   server.on('registryReload', () => log('registry reloaded'));
@@ -303,7 +307,8 @@ async function serve(_args, opts) {
   server.on('error', (err) => log(`error: ${err.message}`));
   const { address, port } = await server.listen();
   const host = address.includes(':') ? `[${address}]` : address;
-  log(`listening on wss://${host}:${port} (registry: ${server.registry.file})`);
+  const proxy = opts['proxy-protocol'] ? ', expecting PROXY protocol' : '';
+  log(`listening on wss://${host}:${port} (registry: ${server.registry.file}${proxy})`);
   process.on('SIGHUP', () => server.reloadRegistry());
   const stop = () => {
     log('shutting down');
@@ -340,6 +345,7 @@ function service([action], opts) {
   if (opts['max-hops'] !== undefined) serveArgs.push('--max-hops', opts['max-hops']);
   if (opts.rate) serveArgs.push('--rate', opts.rate, '--burst', opts.burst);
   if (opts['allow-expired']) serveArgs.push('--allow-expired');
+  if (opts['proxy-protocol']) serveArgs.push('--proxy-protocol');
   const unit = Service.renderUnit({
     user: os.userInfo().username,
     node: process.execPath, // absolute, so the service doesn't depend on PATH (or nvm)

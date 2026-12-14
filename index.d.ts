@@ -105,6 +105,14 @@ export interface PubsubServerOptions {
   maxBufferedBytes?: number;
   /** Refuse client certificates outside their validity period, and close connections whose certificate expires. Default true. */
   checkExpiry?: boolean;
+  /**
+   * Expect a PROXY protocol header (version 1 or 2) in front of every connection, as sent by a
+   * proxy such as nginx with `proxy_protocol on;`, and take the client's address from it.
+   * Connections without a valid header are dropped. Default false.
+   */
+  proxyProtocol?: boolean;
+  /** With `proxyProtocol`, how long a connection may take to send its header, in ms. Default 10000. */
+  proxyHeaderTimeout?: number;
 }
 
 export interface RateLimit {
@@ -123,8 +131,11 @@ export declare class PubsubServer extends EventEmitter {
   close(): Promise<void>;
 
   on(event: 'listening', listener: (address: { address: string; port: number }) => void): this;
-  /** `certExpiresAt` is when the client's certificate expires, in epoch ms. */
-  on(event: 'connect', listener: (info: { id: string; name: string; network: string; certExpiresAt: number }) => void): this;
+  /**
+   * `certExpiresAt` is when the client's certificate expires, in epoch ms. `address` is the
+   * client's IP address: from the PROXY protocol header with `proxyProtocol`, otherwise the peer's.
+   */
+  on(event: 'connect', listener: (info: { id: string; name: string; network: string; certExpiresAt: number; address: string }) => void): this;
   on(
     event: 'disconnect',
     listener: (info: { id: string; name: string; network: string; code: number; reason: string }) => void,

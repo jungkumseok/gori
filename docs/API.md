@@ -413,7 +413,7 @@ const reply = await call.result;
 
 | Event | Arguments | When |
 |---|---|---|
-| `connect` | `{ id, name, network, certExpiresAt }`: `certExpiresAt` is when the client's certificate expires, in epoch ms. | Every time a connection is established, including reconnects. |
+| `connect` | `{ id, name, network, certExpiresAt, address }`: `certExpiresAt` is when the client's certificate expires, in epoch ms. `address` is the client's IP address, taken from the PROXY protocol header with `proxyProtocol`. | Every time a connection is established, including reconnects. |
 | `disconnect` | `{ code, reason }` | Every time a connection drops. |
 | `reconnecting` | `{ attempt, delay }` | Before each reconnect attempt. |
 | `close` | `{ code?, reason? }` | The client has stopped for good: after `close()`, being superseded or revoked, or an auth failure on reconnect. |
@@ -884,6 +884,8 @@ await server.listen();
 | `ca` | — | CA certificate(s) for client certificates. Only used with `requireCA`. |
 | `requireCA` | `false` | Also require client certificates to chain to `ca`. They must still be registered. |
 | `checkExpiry` | `true` | Refuse client certificates outside their validity period, and close connections (code `4001`) whose certificate expires. Checked on connect and at every heartbeat. |
+| `proxyProtocol` | `false` | Expect a PROXY protocol header (version 1 or 2) in front of every connection, as sent by nginx with `proxy_protocol on;`, and take the client's `address` from it. Connections without a valid header are dropped and reported through `'error'`. Listen on a local address only, because the header is trusted as given. |
+| `proxyHeaderTimeout` | `10000` | With `proxyProtocol`, how long a connection may take to send its header, in ms. |
 | `registryPath` | `$GORI_REGISTRY` or `~/.gori/registry.json` | The registry file. |
 | `registryPollInterval` | `1000` | How often (ms) to check the registry file for changes. |
 | `maxHops` | `8` | The hop limit for events and requests. |
@@ -930,43 +932,26 @@ server never writes messages to disk. The registry file holds only fingerprints,
 ### Running behind a reverse proxy
 
 The server reads each agent's client certificate from its own TLS connection. A proxy that
-terminates TLS hides that certificate, and every agent is then refused with `NO_CLIENT_CERT`. Pass
-the connection through at the TCP level instead. With nginx, use the `stream` module, not `http`:
+terminates TLS hides that certificate, and every agent is then refused with `NO_CLIENT_CERT`. A
+proxy must pass connections through at the TCP level instead; with nginx, that is the `stream`
+module, not `http`:
 
 ```nginx
 stream {
     server {
         listen 443;
         proxy_pass 127.0.0.1:8443;   # gori serve --host 127.0.0.1 --port 8443
-        proxy_timeout 10m;
     }
 }
 ```
 
-To share port 443 with ordinary websites, route by the TLS server name:
+To share port 443 with websites, the `stream` block routes by hostname, and the websites' server
+blocks move to an internal port. [Behind a reverse proxy](operations.md#behind-a-reverse-proxy) in
+the operations guide walks through it step by step. If the proxy sends PROXY protocol headers
+(nginx: `proxy_protocol on;`), run gori with `--proxy-protocol` (the `proxyProtocol` option); see
+[Real client addresses](operations.md#real-client-addresses).
 
-```nginx
-stream {
-    map $ssl_preread_server_name $backend {
-        hub.example.com  127.0.0.1:8443;   # gori
-        default          127.0.0.1:8444;   # nginx's own https sites, moved to port 8444
-    }
-    server {
-        listen 443;
-        ssl_preread on;
-        proxy_pass $backend;
-    }
-}
-```
-
-- The server certificate must cover the public hostname, for example
-  `gori gen-cert certs/server --san DNS:hub.example.com`.
-- Agents connect to the proxy's address and verify the gori server certificate as usual, with `ca`
-  or `serverFingerprint`.
-- The server pings every connection every 30 s (`heartbeatInterval`). That keeps the connection
-  inside the proxy's idle timeout.
-- Don't enable `proxy_protocol`, because gori doesn't parse it.
-- A proxy that terminates TLS and forwards the client certificate in a header is not supported.
+---
 
 ## 13. Registry
 
@@ -1057,7 +1042,7 @@ accepts `--registry <file>`.
 | `disallow <name \| @group> <kind> <pattern…>` | Removes patterns from a rule. |
 | `group join <group> <name…>` / `group leave <group> <name…>` / `group remove <group>` | Group membership. |
 | `limit <name> --rate <n> --burst <n>` / `limit <name> --default` | Per-agent rate limit. |
-| `serve --cert <pem> --key <pem> [--port 8443] [--host <addr>] [--ca <pem> [--require-ca]] [--max-hops <n>] [--rate <n> --burst <n>] [--allow-expired]` | Runs the server. `--rate` and `--burst` set the default rate limit per agent. `--allow-expired` turns off the certificate expiry check. It logs connections, disconnections, reloads, denials and changes made through `gori`. `SIGHUP` reloads the registry; `SIGINT` and `SIGTERM` shut down gracefully. |
+| `serve --cert <pem> --key <pem> [--port 8443] [--host <addr>] [--ca <pem> [--require-ca]] [--max-hops <n>] [--rate <n> --burst <n>] [--allow-expired] [--proxy-protocol]` | Runs the server. `--rate` and `--burst` set the default rate limit per agent. `--allow-expired` turns off the certificate expiry check. `--proxy-protocol` expects a PROXY protocol header on every connection (see [Real client addresses](operations.md#real-client-addresses)). It logs connections, disconnections, reloads, denials and changes made through `gori`. `SIGHUP` reloads the registry; `SIGINT` and `SIGTERM` shut down gracefully. |
 | `service install <serve options> [--service <name>] [--force]` | Installs the server as a systemd service that runs `serve` with these options as the current user, enables it at boot and starts it. Run it as a normal user; it uses `sudo` where needed. Running it again replaces the options. See [Install as a service](operations.md#install-as-a-service). |
 | `service uninstall \| status [--service <name>]` / `service print <serve options>` | Removes the service (keeping the registry and certificates), shows its status and log, or prints the unit file without installing it. |
 

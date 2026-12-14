@@ -4,11 +4,13 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 const { EventEmitter } = require('node:events');
 const { WebSocket, WebSocketServer } = require('ws');
 const P = require('./protocol');
 const { Registry, defaultRegistryPath } = require('./registry');
 const { ServerAgent, AdminError } = require('./admin');
+const { readProxyHeader } = require('./proxy-protocol');
 
 /**
  * Pub/sub hub. Clients authenticate with a TLS client certificate whose SHA-256 fingerprint
@@ -47,6 +49,12 @@ class PubsubServer extends EventEmitter {
       // Refuse client certificates outside their validity period, and close connections whose
       // certificate expires. Fingerprint pinning would otherwise accept them forever.
       checkExpiry: true,
+      // Expect a PROXY protocol header (v1 or v2) in front of every connection, as sent by nginx
+      // with `proxy_protocol on;`, and take the client's address from it. Connections without one
+      // are dropped.
+      proxyProtocol: false,
+      // How long a connection may take to send its PROXY protocol header.
+      proxyHeaderTimeout: 10_000,
       ...options,
     };
     if (this.options.requireCA && !this.options.ca) throw new TypeError('"requireCA" needs "ca"');
@@ -60,6 +68,9 @@ class PubsubServer extends EventEmitter {
     this._open = new Map(); // "<network>\n<caller fingerprint>\n<request id>" -> { target, expires }
     this._openCounts = new Map(); // "<network>\n<caller fingerprint>" -> number of open requests
     this._https = null;
+    this._listener = null; // the HTTPS server, or with proxyProtocol a TCP server in front of it
+    this._proxySources = new WeakMap(); // TCP socket -> client address from its PROXY header
+    this._pendingProxy = new Set(); // TCP sockets still sending their PROXY header
     this._wss = null;
     this._heartbeat = null;
     this._onRegistryFileChange = () => this.reloadRegistry();
@@ -78,14 +89,16 @@ class PubsubServer extends EventEmitter {
       res.end('WebSocket upgrade required\n');
     });
     server.on('upgrade', (req, socket, head) => this._onUpgrade(req, socket, head));
+    const listener = this.options.proxyProtocol ? net.createServer((socket) => this._onProxyConnection(socket, server)) : server;
     await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(port, host, () => {
-        server.off('error', reject);
+      listener.once('error', reject);
+      listener.listen(port, host, () => {
+        listener.off('error', reject);
         resolve();
       });
     });
     this._https = server;
+    this._listener = listener;
     this._wss = new WebSocketServer({ noServer: true, maxPayload });
     fs.watchFile(
       this.registry.file,
@@ -103,13 +116,15 @@ class PubsubServer extends EventEmitter {
   }
 
   address() {
-    return this._https ? this._https.address() : null;
+    return this._listener ? this._listener.address() : null;
   }
 
   async close() {
-    const server = this._https;
+    const server = this._listener;
     if (!server) return;
     this._https = null;
+    this._listener = null;
+    for (const socket of this._pendingProxy) socket.destroy();
     fs.unwatchFile(this.registry.file, this._onRegistryFileChange);
     clearInterval(this._heartbeat);
     const closed = new Promise((resolve) => server.close(() => resolve()));
@@ -159,6 +174,35 @@ class PubsubServer extends EventEmitter {
     this.emit('registryReload');
   }
 
+  /** With proxyProtocol: reads the PROXY header, then hands the connection to the HTTPS server. */
+  _onProxyConnection(socket, server) {
+    const peer = socket.remoteAddress; // gone once the socket is destroyed
+    this._pendingProxy.add(socket);
+    readProxyHeader(socket, this.options.proxyHeaderTimeout).then(
+      (source) => {
+        this._pendingProxy.delete(socket);
+        if (socket.destroyed) return;
+        if (source) this._proxySources.set(socket, source);
+        server.emit('connection', socket);
+      },
+      (err) => {
+        this._pendingProxy.delete(socket);
+        socket.destroy();
+        if (!this._listener) return; // closing
+        this._report(new Error(`dropped a connection from ${peer}: ${err.message}. Is the proxy sending the PROXY protocol?`));
+      },
+    );
+  }
+
+  /** The client's address: from the PROXY header when there is one, otherwise the peer's. */
+  _clientAddress(tlsSocket) {
+    // A TLS socket made from a TCP socket keeps it as _parent.
+    const source = tlsSocket._parent && this._proxySources.get(tlsSocket._parent);
+    const address = source ? source.address : tlsSocket.remoteAddress;
+    // An IPv4 client of a dual-stack server shows as ::ffff:1.2.3.4.
+    return address?.startsWith('::ffff:') && net.isIPv4(address.slice(7)) ? address.slice(7) : address;
+  }
+
   _onUpgrade(req, socket, head) {
     socket.on('error', () => {});
     const cert = req.socket.getPeerCertificate();
@@ -195,10 +239,11 @@ class PubsubServer extends EventEmitter {
       return rejectUpgrade(socket, 403, 'NETWORK_FORBIDDEN', `"${entry.name}" is not a member of network "${network}"`);
     }
     const echo = params.get('echo') === '1';
-    this._wss.handleUpgrade(req, socket, head, (ws) => this._onConnection(ws, entry, network, echo, validity.notAfter));
+    const address = this._clientAddress(req.socket);
+    this._wss.handleUpgrade(req, socket, head, (ws) => this._onConnection(ws, entry, network, echo, validity.notAfter, address));
   }
 
-  _onConnection(ws, entry, network, echo, certExpiresAt) {
+  _onConnection(ws, entry, network, echo, certExpiresAt, address) {
     const net = this._network(network);
     const conn = {
       ws,
@@ -256,7 +301,7 @@ class PubsubServer extends EventEmitter {
 
     send(conn, { type: 'welcome', protocol: P.PROTOCOL_VERSION, id: conn.id, name: conn.name, network, inbox: conn.inbox });
     this._announce(conn, 'online');
-    this.emit('connect', { id: conn.id, name: conn.name, network, certExpiresAt });
+    this.emit('connect', { id: conn.id, name: conn.name, network, certExpiresAt, address });
   }
 
   _onFrame(conn, data, isBinary) {

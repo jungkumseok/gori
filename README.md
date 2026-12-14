@@ -394,7 +394,7 @@ for the details.
 - **Reverse proxies:** the server authenticates agents by their TLS client certificates, so it must
   terminate TLS itself. A proxy in front of it has to pass connections through without decrypting
   them, as nginx's `stream` module does. See
-  [docs/API.md](docs/API.md#running-behind-a-reverse-proxy) for a configuration.
+  [the operations guide](docs/operations.md#behind-a-reverse-proxy) for a configuration.
 
 ## Server (programmatic)
 

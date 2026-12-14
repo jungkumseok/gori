@@ -160,10 +160,204 @@ gori-admin show writer
 
 ## Behind a reverse proxy
 
-The server authenticates agents by their TLS client certificates, so it has to terminate TLS
-itself. A proxy must pass connections through without decrypting them. With nginx, that means the
-`stream` module. [Running behind a reverse proxy](API.md#running-behind-a-reverse-proxy) has
-configurations for a dedicated port and for sharing 443 with websites.
+gori identifies each agent by the client certificate inside its TLS connection, so the gori server
+has to do the TLS itself. A proxy in front of it must pass the encrypted connection through
+untouched. A proxy that decrypts it, such as an nginx `http` block with `proxy_pass`, hides the
+certificate, and every agent is then refused with `NO_CLIENT_CERT`.
+
+With nginx, passing connections through is the job of the `stream` module. Check that your nginx
+has it with `nginx -V 2>&1 | grep -o with-stream`. On some distributions it is a separate package,
+such as `libnginx-mod-stream`.
+
+### Do you need a proxy?
+
+Often not. If your agents can reach a port of their own, run gori there directly and open that
+port in the firewall. Nothing else on the machine changes:
+
+```bash
+gori service install --cert server.pem --key server-key.pem --port 8443
+```
+
+A proxy is worth it when gori has to share port 443 with websites, for example because the agents
+sit behind firewalls that only allow 443.
+
+### Share port 443 with websites
+
+Only one program can listen on 443, and the two kinds of traffic need different things from it:
+your websites need nginx to decrypt them, and gori needs them left encrypted. So a `stream` block
+takes over 443. It doesn't decrypt anything: it reads the hostname that the client asks for, which
+TLS sends unencrypted at the start of the connection, and forwards the whole connection by it.
+Connections for gori's hostname go to gori; everything else goes to nginx's own HTTPS server blocks,
+which move from 443 to an internal port.
+
+```
+                           ┌─ hub.example.com ──▶ 127.0.0.1:8443   gori, which does TLS itself
+client ──▶ :443  stream ───┤
+          (reads hostname) └─ anything else ────▶ 127.0.0.1:8444   nginx https server blocks
+                                                       └──▶ http://localhost:5000   a web app
+```
+
+The example assumes a web app on `localhost:5000`, served as `app.example.com`, and gori as
+`hub.example.com`.
+
+1. **Give gori its own hostname.** Add a DNS record for `hub.example.com` that points at the same
+   machine as your websites.
+
+2. **Run gori on a local port,** with a certificate for that hostname:
+
+   ```bash
+   gori gen-cert server --cn hub.example.com --san DNS:hub.example.com --days 825
+   gori service install --cert server.pem --key server-key.pem --host 127.0.0.1 --port 8443
+   ```
+
+3. **Add the `stream` block** at the top level of `/etc/nginx/nginx.conf`, next to `http { … }`
+   and not inside it. Files in `sites-enabled/` don't work for this, because they are included
+   inside `http`.
+
+   ```nginx
+   stream {
+       map $ssl_preread_server_name $backend {
+           hub.example.com  127.0.0.1:8443;   # gori
+           default          127.0.0.1:8444;   # nginx's own https server blocks
+       }
+       server {
+           listen 443;
+           listen [::]:443;
+           ssl_preread on;
+           proxy_pass $backend;
+       }
+   }
+   ```
+
+4. **Move every HTTPS server block off 443.** Each `listen 443 ssl` and `listen [::]:443 ssl`
+   becomes `listen 127.0.0.1:8444 ssl`. That includes every site and any `default_server`.
+   Nothing else in the block changes:
+
+   ```nginx
+   server {
+       listen 127.0.0.1:8444 ssl;     # was: listen 443 ssl; listen [::]:443 ssl;
+       server_name app.example.com;
+       ssl_certificate     /etc/letsencrypt/live/app.example.com/fullchain.pem;
+       ssl_certificate_key /etc/letsencrypt/live/app.example.com/privkey.pem;
+       location / {
+           proxy_pass http://localhost:5000;
+       }
+   }
+   ```
+
+5. **Check and apply:**
+
+   ```bash
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+
+6. **Test both:**
+
+   ```bash
+   curl -I https://app.example.com/        # the website, as before
+   openssl s_client -connect hub.example.com:443 -servername hub.example.com </dev/null 2>/dev/null \
+     | openssl x509 -noout -subject        # subject=CN = hub.example.com: gori's certificate
+   ```
+
+   Then connect an agent to `wss://hub.example.com`; the gori log shows `connect <name> …`.
+
+Some things to know:
+
+- **Agents must connect by hostname.** A connection to the IP address carries no hostname, so it
+  goes to the default route, and the agent gets the website's certificate and fails.
+- **Nothing else may listen on 443.** If `nginx -t` reports that 443 is already in use, a server
+  block still listens on it. Tools that edit nginx's configuration, such
+  as `certbot --nginx`, may add `listen 443 ssl` back when they set up a new site; move it again.
+- **Your websites now see every visitor as `127.0.0.1`,** because the stream block makes the
+  connection to them. If they need the real address, see
+  [Real client addresses](#real-client-addresses).
+- **Idle connections stay open.** The stream module's default `proxy_timeout` is 10 minutes, and
+  the gori server pings every connection every 30 seconds.
+
+### Real client addresses
+
+With the setup above, your websites and gori see every connection as coming from `127.0.0.1`. To
+pass the visitor's address on, the stream block can send a PROXY protocol header in front of each
+connection. Turn it on for the whole stream block, and make every route accept it: gori with
+`--proxy-protocol`, and each HTTPS server block with `proxy_protocol` on its `listen` line.
+
+1. **Send the header** from the stream block of step 3:
+
+   ```nginx
+   stream {
+       map $ssl_preread_server_name $backend {
+           hub.example.com  127.0.0.1:8443;   # gori, with --proxy-protocol
+           default          127.0.0.1:8444;   # nginx's own https server blocks
+       }
+       server {
+           listen 443;
+           listen [::]:443;
+           ssl_preread on;
+           proxy_protocol on;                 # every route must accept the header
+           proxy_pass $backend;
+       }
+   }
+   ```
+
+2. **Have gori accept it.** Run the same `gori service install` command again, with
+   `--proxy-protocol` added:
+
+   ```bash
+   gori service install --cert server.pem --key server-key.pem --host 127.0.0.1 --port 8443 --proxy-protocol
+   ```
+
+   The gori log then shows each agent's address: `connect writer network=research from=203.0.113.7 …`.
+
+3. **Have each HTTPS server block accept it,** and take the address from it:
+
+   ```nginx
+   server {
+       listen 127.0.0.1:8444 ssl proxy_protocol;
+       set_real_ip_from 127.0.0.1;
+       real_ip_header proxy_protocol;
+       # ... as before. $remote_addr is now the visitor's address, for logs and for
+       # proxy_set_header X-Real-IP $remote_addr;
+   }
+   ```
+
+   A route that doesn't expect the header fails: nginx sends the header first, and the route
+   reads it as a broken TLS handshake. If another program on the same stream block can't read
+   PROXY headers, give it a route through an internal block that accepts the header and forwards
+   the connection without it:
+
+   ```nginx
+   server {
+       listen 127.0.0.1:9441 proxy_protocol;   # map its hostname here...
+       proxy_pass 127.0.0.1:8441;              # ...and it gets the connection without the header
+   }
+   ```
+
+4. **Check and apply** as in step 5, and test as in step 6. Change nginx and gori together:
+   between the two, agents can't connect.
+
+With `--proxy-protocol`, gori requires the header on every connection, so it accepts connections
+only through nginx. An agent on the same machine also has to connect to `wss://hub.example.com`,
+not to `127.0.0.1:8443`. A connection without the header is dropped, and gori logs why:
+
+| gori log | Cause |
+|---|---|
+| `dropped a connection from 127.0.0.1: expected a PROXY protocol header, got a TLS handshake` | nginx doesn't send the header: `proxy_protocol on;` is missing, or the connection didn't come through nginx. |
+| `dropped a connection from …: no PROXY protocol header within the time limit` | Something connected and sent nothing for 10 seconds. |
+
+The opposite mistake, nginx sending the header to a gori without `--proxy-protocol`, shows up only
+on the agent: `connect()` fails with a TLS error such as `ECONNRESET`, and openssl reports
+`unexpected eof` or `wrong version number`.
+
+The header is trusted as given, so run gori with `--proxy-protocol` on `127.0.0.1` only, where
+nothing but nginx can reach it. The address it carries is only logged: gori identifies agents by
+their certificate, never by address.
+
+### What doesn't work
+
+- **A proxy that decrypts the connection.** This includes nginx `http` blocks, a `location` on an
+  existing site, and load balancers that terminate TLS. A proxy that decrypts and forwards the
+  client certificate in a header is not supported either: gori would have to trust that header,
+  and anything that reached gori without going through the proxy could then claim to be any agent.
 
 ## Certificates
 
@@ -173,7 +367,7 @@ The server refuses expired client certificates, and closes connections whose cer
 (close code `4001`). That agent then stops until someone gives it a new certificate, so rotate
 before that happens:
 - **`gori serve`** logs each connection's expiry date: `connect writer network=research
-  cert-expires=2027-11-30T00:55:31.000Z`.
+  from=203.0.113.7 cert-expires=2027-11-30T00:55:31.000Z`.
 - **`gori register` and `gori rekey`** warn when a certificate expires within 30 days.
 - **For a given file:**
 
@@ -237,12 +431,12 @@ Back up the registry file. That's all the lasting state there is.
 | Line | Meaning |
 |---|---|
 | `listening on wss://…:8443 (registry: …)` | Started. |
-| `connect <agent> network=<net> cert-expires=<date>` | An agent connected. |
+| `connect <agent> network=<net> from=<address> cert-expires=<date>` | An agent connected. |
 | `disconnect <agent> network=<net> code=<code>` | An agent disconnected. `1000`: it closed; `1001`: server shutdown; `1006`: connection lost; `4000`: replaced by a newer connection; `4001`: certificate expired; `4003`: revoked. |
 | `registry reloaded` | The registry was re-read. |
 | `registry <method> by <admin> network=<net>: <agents>` | An admin changed the registry through `gori`. This is your audit trail; keep these logs. |
 | `denied <agent> network=<net> <code>: <message>` | The server refused something. See below. |
-| `error: <message>` | Something went wrong, for example `registry reload failed, keeping previous contents: …`. |
+| `error: <message>` | Something went wrong, for example `registry reload failed, keeping previous contents: …`, or with `--proxy-protocol`, `dropped a connection from …` (see [Real client addresses](#real-client-addresses)). |
 
 Worth alerting on:
 - **Bursts of `denied … HOP_LIMIT`:** agents are calling each other in a loop.

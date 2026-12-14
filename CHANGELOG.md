@@ -6,6 +6,17 @@ Python client has [its own](https://github.com/jungkumseok/gori/blob/HEAD/python
 
 ## Unreleased
 
+Added:
+
+- **PROXY protocol support:** `gori serve --proxy-protocol` (the server's `proxyProtocol` option)
+  accepts connections from a proxy that sends a PROXY protocol header, version 1 or 2, such as
+  nginx with `proxy_protocol on;`. Without it, such connections failed in the TLS handshake. The
+  server then requires the header on every connection, and logs why when one is missing.
+- The server's `connect` event has the client's `address`, and `gori serve` logs it as `from=`.
+  With `--proxy-protocol`, it is the address from the header.
+
+## 0.2.0
+
 Breaking:
 
 - **The default registry is now `~/.gori/registry.json`,** instead of `gori-registry.json` in the
