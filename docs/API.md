@@ -886,6 +886,9 @@ await server.listen();
 | `checkExpiry` | `true` | Refuse client certificates outside their validity period, and close connections (code `4001`) whose certificate expires. Checked on connect and at every heartbeat. |
 | `proxyProtocol` | `false` | Expect a PROXY protocol header (version 1 or 2) in front of every connection, as sent by nginx with `proxy_protocol on;`, and take the client's `address` from it. Connections without a valid header are dropped and reported through `'error'`. Listen on a local address only, because the header is trusted as given. |
 | `proxyHeaderTimeout` | `10000` | With `proxyProtocol`, how long a connection may take to send its header, in ms. |
+| `web` | `false` | Also serve the web page on the same port, for an admin who signs in with a password and an authenticator app. Without it, HTTP requests get `426 Upgrade Required`. See [The web page](operations.md#the-web-page). |
+| `webDir` | the registry's folder | Where the web admin's `web-*.json` files are kept. |
+| `webSessionTtl` | `2592000000` | How long a web sign-in lasts, in ms (30 days). |
 | `registryPath` | `$GORI_REGISTRY` or `~/.gori/registry.json` | The registry file. |
 | `registryPollInterval` | `1000` | How often (ms) to check the registry file for changes. |
 | `maxHops` | `8` | The hop limit for events and requests. |
@@ -908,11 +911,13 @@ await server.listen();
 | Event | Arguments |
 |---|---|
 | `listening` | address |
-| `connect` | `{ id, name, network }` |
+| `connect` | `{ id, name, network, certExpiresAt, address }` |
 | `disconnect` | `{ id, name, network, code, reason }` |
 | `denied` | `{ id, name, network, code, message }`: a frame was refused with `FORBIDDEN`, `RATE_LIMITED`, `HOP_LIMIT`, `SUBSCRIPTION_LIMIT` or `REQUEST_LIMIT`, or the connection was dropped as a slow consumer (`SLOW_CONSUMER`). |
 | `registryReload` | none. Emitted after each successful reload. |
 | `registryChange` | `{ by: { id, name }, network, method, agents }`: an admin changed the registry through `gori`. `agents` lists the names of the agents changed. |
+| `webSetup` | `{ token, url }`: with `web`, the web admin isn't set up, and `url` is the one-time setup link. Emitted after `listen()`, and again after `gori web reset`. |
+| `web` | `{ type, address, reason?, detail? }`: the web admin's `setup`, `login` or `logout`; a failed `setup-failed` or `login-failed`, with the `reason`; a `register`, `unregister`, `rename`, `networks`, `permissions`, `grant-admin` or `revoke-admin` change of an agent; or a `group` change or `remove-group`. The `detail` names the agent or group and, for `rename`, `networks`, `permissions` and `group`, what changed. |
 | `error` | `Error` |
 
 On each reload, the server:
@@ -987,6 +992,9 @@ new Registry('./gori-registry.json').update((registry) => {
 | `addNetwork(nameOrFingerprint, network)` | Adds a network to an agent. |
 | `removeNetwork(nameOrFingerprint, network)` | Removes a network from an agent. Removes the agent itself if that was its last network, and returns `true` if so. |
 | `setAdmin(nameOrFingerprint, admin)` | Grants (`true`) or revokes (`false`) the admin privilege. |
+| `rename(nameOrFingerprint, name)` | Renames an agent and keeps everything else. Its old name stays reserved for its certificate, like a removed agent's (see `retired()`). Rules that name it are not changed; see `renameReferences()`. Connected agents are announced under the new name on the next reload. Returns the renamed entry. |
+| `renameEffects(from, to)` | How renaming agent `from` to `to` bears on the rules of agents and groups, which match agents by name: `{ exact, stops, starts }`, each a list of `{ subject, kind, pattern }` (subject is an agent's name or `@group`). `exact` patterns name `from`; `stops` are wildcards that match `from` but not `to`; `starts` match `to` but not `from`. Call it before `rename()`. |
+| `renameReferences(from, to)` | Changes the `call`, `send` and `from` patterns, of agents and groups, that name agent `from` exactly to name `to`. Wildcards are left alone. Returns the changed rules as `"<subject> <kind>"`. |
 | `rekey(nameOrFingerprint, fingerprint)` | Moves an agent to a new certificate, keeping its name, networks, groups, rules, limits and admin flag. Connections using the old certificate are closed (code `4003`) on the next reload. Returns the moved entry. |
 | `retired(name)` | `{ fingerprint, retiredAt }` if the name belonged to a removed client. Admins can't give it to another certificate; `add()` (offline) reuses it. |
 | `update(change, { timeout? })` | Loads the file, calls `change(registry)` and saves, under the lock. Returns what `change` returns. Throws an error with code `REGISTRY_LOCKED` if the lock isn't free within `timeout` ms (default 5000). |
@@ -1034,6 +1042,7 @@ accepts `--registry <file>`.
 | `register <cert.pem \| fingerprint> --name <name> --network <net> [--network …] [--group …] [--admin] [--force]` | Authorizes a certificate. `--admin` makes it an admin. Given a file, it prints when the certificate expires, and warns if that's within 30 days or already past. |
 | `admin grant <name>` / `admin revoke <name>` | Grants or revokes the admin privilege. |
 | `unregister <name \| fingerprint \| cert.pem>` | Revokes it. Connected sessions are dropped. |
+| `rename <name \| fingerprint> <new-name> [--keep-rules]` | Renames an agent and keeps everything else; its old name stays reserved for its certificate. Changes rules of other agents and groups that name it exactly, unless `--keep-rules`, and warns about wildcard patterns that stop or start matching it. See [managing the registry](operations.md#manage-the-registry-on-a-running-server). |
 | `rekey <name> <new-cert.pem \| fingerprint>` | Moves an agent to a new certificate and keeps everything else; see [rotating certificates](operations.md#rotate-an-agents-certificate). |
 | `list [--json]` | Registered clients and groups. |
 | `show <name \| fingerprint>` | A client's admin status, groups, rules, effective permissions and limits, and who registered it. |
@@ -1042,9 +1051,10 @@ accepts `--registry <file>`.
 | `disallow <name \| @group> <kind> <pattern…>` | Removes patterns from a rule. |
 | `group join <group> <name…>` / `group leave <group> <name…>` / `group remove <group>` | Group membership. |
 | `limit <name> --rate <n> --burst <n>` / `limit <name> --default` | Per-agent rate limit. |
-| `serve --cert <pem> --key <pem> [--port 8443] [--host <addr>] [--ca <pem> [--require-ca]] [--max-hops <n>] [--rate <n> --burst <n>] [--allow-expired] [--proxy-protocol]` | Runs the server. `--rate` and `--burst` set the default rate limit per agent. `--allow-expired` turns off the certificate expiry check. `--proxy-protocol` expects a PROXY protocol header on every connection (see [Real client addresses](operations.md#real-client-addresses)). It logs connections, disconnections, reloads, denials and changes made through `gori`. `SIGHUP` reloads the registry; `SIGINT` and `SIGTERM` shut down gracefully. |
+| `serve --cert <pem> --key <pem> [--port 8443] [--host <addr>] [--ca <pem> [--require-ca]] [--max-hops <n>] [--rate <n> --burst <n>] [--allow-expired] [--proxy-protocol] [--web]` | Runs the server. `--web` also serves the web page; see [The web page](operations.md#the-web-page). `--rate` and `--burst` set the default rate limit per agent. `--allow-expired` turns off the certificate expiry check. `--proxy-protocol` expects a PROXY protocol header on every connection (see [Real client addresses](operations.md#real-client-addresses)). It logs connections, disconnections, reloads, denials and changes made through `gori`. `SIGHUP` reloads the registry; `SIGINT` and `SIGTERM` shut down gracefully. |
 | `service install <serve options> [--service <name>] [--force]` | Installs the server as a systemd service that runs `serve` with these options as the current user, enables it at boot and starts it. Run it as a normal user; it uses `sudo` where needed. Running it again replaces the options. See [Install as a service](operations.md#install-as-a-service). |
 | `service uninstall \| status [--service <name>]` / `service print <serve options>` | Removes the service (keeping the registry and certificates), shows its status and log, or prints the unit file without installing it. |
+| `web set-password` / `web reset` | Changes the web admin's password, or removes the password, authenticator and sign-ins so that the server logs a new setup link. |
 
 Examples of rules:
 

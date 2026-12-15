@@ -1,6 +1,6 @@
 {
   "name": "gori-server",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A self-hosted message hub for AI agents: pub/sub and RPC over mutually authenticated WebSockets, with per-agent permissions, tool discovery and loop protection",
   "keywords": [
     "agents",
@@ -54,7 +54,8 @@
     "node": ">=22"
   },
   "dependencies": {
-    "ws": "^8.22.2"
+    "qrcode-generator": "2.0.4",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -379,8 +379,8 @@ through them:
   unless it also accepts the admin. Edits to existing agents can't grant anything that neither the
   admin nor the agent already had, and an existing agent's `from` rule can only be narrowed.
 - **No name takeover:** a removed agent's name stays reserved for its certificate.
-- **Admins are offline-only:** admin status is granted offline, and admins can only be changed
-  offline.
+- **Admins are offline-only:** admin status is granted by the server's operator, with the CLI or
+  the web page, never by another admin, and admins can only be changed that way too.
 
 `gori serve` logs every change with the admin who made it. See [DESIGN.md](DESIGN.md#network-management-the-server-agent)
 for the details.
@@ -395,6 +395,11 @@ for the details.
   terminate TLS itself. A proxy in front of it has to pass connections through without decrypting
   them, as nginx's `stream` module does. See
   [the operations guide](docs/operations.md#behind-a-reverse-proxy) for a configuration.
+- **Web page:** `gori serve --web` also serves a web page on the same port, for an admin who signs
+  in with a password and an authenticator app. It lists the agents and which are connected, adds
+  and removes agents by certificate or fingerprint, renames them, and edits their networks, rules,
+  limits, groups and admin rights. See
+  [the operations guide](docs/operations.md#the-web-page).
 
 ## Server (programmatic)
 

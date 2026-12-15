@@ -118,6 +118,45 @@ describe('cli', () => {
     assert.equal((await gori('rekey', 'writer', path.join(dir, 'writer.pem'))).code, 0);
   });
 
+  it('renames a client, updating the rules that name it', async () => {
+    assert.equal((await gori('register', fp('c'), '--name', 'critic', '--network', 'lab')).code, 0);
+    assert.equal((await gori('register', fp('d'), '--name', 'lead', '--network', 'lab')).code, 0);
+    assert.equal((await gori('allow', 'lead', 'call', 'critic:review', 'crit*', 'rev*')).code, 0);
+    assert.equal((await gori('allow', '@leads', 'send', 'critic')).code, 0);
+
+    const result = await gori('rename', 'critic', 'reviewer');
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.stdout, 'renamed "critic" to "reviewer"\nupdated rules that named it: lead call, @leads send\n');
+    assert.equal(
+      result.stderr,
+      'warning: these patterns match "critic" but not "reviewer", and no longer apply to it:\n  lead call crit*\n' +
+        'warning: these patterns now apply to it:\n  lead call rev*\n',
+    );
+    const registry = load();
+    assert.equal(registry.getByName('reviewer').fingerprint, fp('c'));
+    assert.equal(registry.retired('critic').fingerprint, fp('c'));
+    assert.deepEqual(registry.getByName('lead').allow.call, ['reviewer:review', 'crit*', 'rev*']);
+    assert.deepEqual(registry.listGroups().find((g) => g.name === 'leads').allow.send, ['reviewer']);
+
+    const kept = await gori('rename', fp('c'), 'critic2', '--keep-rules');
+    assert.equal(kept.code, 0, kept.stderr);
+    assert.match(kept.stderr, /^warning: these rules still name "reviewer", and no longer apply to it:\n  lead call reviewer:review\n  @leads send reviewer\n/);
+    assert.deepEqual(load().getByName('lead').allow.call, ['reviewer:review', 'crit*', 'rev*']);
+
+    for (const [args, message] of [
+      [['rename', 'critic2', 'lead'], /name "lead" is already taken/],
+      [['rename', 'critic2', 'critic2'], /"critic2" already has that name/],
+      [['rename', 'nobody', 'x'], /no registered client matches "nobody"/],
+      [['rename', 'critic2'], /rename needs a client name or fingerprint and a new name/],
+    ]) {
+      const r = await gori(...args);
+      assert.equal(r.code, 1, args.join(' '));
+      assert.match(r.stderr, message);
+    }
+    for (const name of ['critic2', 'lead']) assert.equal((await gori('unregister', name)).code, 0);
+    assert.equal((await gori('group', 'remove', 'leads')).code, 0);
+  });
+
   it('unregisters and retires the name', async () => {
     assert.equal((await gori('unregister', 'boss')).code, 0);
     assert.equal(load().getByName('boss'), undefined);

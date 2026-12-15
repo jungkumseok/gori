@@ -72,7 +72,7 @@ describe('gori service', () => {
   it('prints a unit with absolute paths and the serve options', async () => {
     const registry = path.join(dir, 'data', 'registry.json');
     const { code, stdout, stderr } = await gori(
-      ['service', 'print', '--cert', 'server.pem', '--key', 'server-key.pem', '--host', '127.0.0.1', '--rate', '5', '--burst', '10'],
+      ['service', 'print', '--cert', 'server.pem', '--key', 'server-key.pem', '--host', '127.0.0.1', '--rate', '5', '--burst', '10', '--proxy-protocol', '--web'],
       { GORI_REGISTRY: 'data/registry.json' },
     );
     assert.equal(code, 0, stderr);
@@ -85,6 +85,8 @@ describe('gori service', () => {
       '--host', '127.0.0.1',
       '--port', '8443',
       '--rate', '5', '--burst', '10',
+      '--proxy-protocol',
+      '--web',
     ]);
     assert.ok(stdout.includes(`Environment="GORI_REGISTRY=${registry}"`));
     assert.match(stdout, new RegExp(`^User=${os.userInfo().username}$`, 'm'));

@@ -188,4 +188,18 @@ class Policy {
   }
 }
 
-module.exports = { RULE_KINDS, ACTION_KINDS, Policy, checkRules, exceeds, unionRules };
+/** The kinds whose patterns name agents: `call` in its agent part, before any `:`. */
+const AGENT_KINDS = Object.freeze(['call', 'send', 'from']);
+
+/** The agent part of a `call`, `send` or `from` pattern. */
+function agentPattern(kind, pattern) {
+  return kind === 'call' ? splitCall(pattern)[0] : pattern;
+}
+
+/** A pattern with its agent part changed from `from` to `to`, if it names `from` exactly. */
+function renamePattern(kind, pattern, from, to) {
+  if (agentPattern(kind, pattern) !== from) return pattern;
+  return kind === 'call' && pattern.includes(':') ? `${to}${pattern.slice(pattern.indexOf(':'))}` : to;
+}
+
+module.exports = { RULE_KINDS, ACTION_KINDS, AGENT_KINDS, Policy, checkRules, exceeds, unionRules, glob, agentPattern, renamePattern };

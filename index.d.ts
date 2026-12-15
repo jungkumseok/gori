@@ -113,6 +113,15 @@ export interface PubsubServerOptions {
   proxyProtocol?: boolean;
   /** With `proxyProtocol`, how long a connection may take to send its header, in ms. Default 10000. */
   proxyHeaderTimeout?: number;
+  /**
+   * Also serve the web page on the same port, for an admin who signs in with a password and an
+   * authenticator app. Default false.
+   */
+  web?: boolean;
+  /** Where the web admin's web-*.json files are kept. Default: the registry's folder. */
+  webDir?: string;
+  /** How long a web sign-in lasts, in ms. Default 30 days. */
+  webSessionTtl?: number;
 }
 
 export interface RateLimit {
@@ -154,6 +163,22 @@ export declare class PubsubServer extends EventEmitter {
   on(
     event: 'denied',
     listener: (info: { id: string; name: string; network: string; code: string; message: string }) => void,
+  ): this;
+  /** With `web`: the web admin isn't set up, and `url` is the one-time setup link. */
+  on(event: 'webSetup', listener: (info: { token: string; url: string }) => void): this;
+  /**
+   * With `web`: the admin set up, signed in or out, or failed to (`reason` says why), or added or
+   * removed an agent, renamed it, changed its networks, rules, limits or admin rights, or changed
+   * or deleted a group (`detail` names the agent or group, and what changed).
+   */
+  on(
+    event: 'web',
+    listener: (info: {
+      type: 'setup' | 'login' | 'logout' | 'setup-failed' | 'login-failed' | 'register' | 'unregister' | 'rename' | 'networks' | 'permissions' | 'grant-admin' | 'revoke-admin' | 'group' | 'remove-group';
+      address: string;
+      reason?: string;
+      detail?: string;
+    }) => void,
   ): this;
   on(event: 'error', listener: (err: Error) => void): this;
 }
@@ -273,6 +298,13 @@ export interface Policy {
   accepts(caller: RegistryEntry): boolean;
 }
 
+/** A rule pattern that a rename bears on. `subject` is an agent's name or "@group". */
+export interface RenameEffect {
+  subject: string;
+  kind: 'call' | 'send' | 'from';
+  pattern: string;
+}
+
 export declare class Registry {
   constructor(file?: string);
   readonly file: string;
@@ -293,6 +325,18 @@ export declare class Registry {
   setAdmin(nameOrFingerprint: string, admin: boolean): void;
   /** Moves a client to a new certificate, keeping everything else. Returns the moved entry. */
   rekey(nameOrFingerprint: string, fingerprint: string): RegistryEntry;
+  /**
+   * Renames a client, keeping everything else; its old name stays reserved for its certificate.
+   * Rules that name it are not changed (see `renameReferences`). Returns the renamed entry.
+   */
+  rename(nameOrFingerprint: string, name: string): RegistryEntry;
+  /**
+   * How renaming agent `from` to `to` bears on rules, which match agents by name: patterns that
+   * name `from` exactly, and wildcards that stop or start matching. Call it before `rename()`.
+   */
+  renameEffects(from: string, to: string): Record<'exact' | 'stops' | 'starts', RenameEffect[]>;
+  /** Changes rule patterns that name agent `from` exactly to name `to`. Returns the changed rules as "<subject> <kind>". */
+  renameReferences(from: string, to: string): string[];
   /** The last certificate of a removed client's name. Admins can't give that name to another certificate. */
   retired(name: string): { fingerprint: string; retiredAt?: string } | undefined;
   /** Runs `fn` holding the registry's lock file. Throws an error with code REGISTRY_LOCKED after `timeout` ms (default 5000). */

@@ -12,6 +12,7 @@ const { generateCert } = require('../src/certs');
 const P = require('../src/protocol');
 const { RULE_KINDS } = require('../src/permissions');
 const Service = require('../src/service');
+const WebAuth = require('../src/web/auth');
 
 const USAGE = `Usage: gori <command> [options]
 
@@ -24,6 +25,11 @@ Commands:
   rekey <name> <new-cert.pem | fingerprint>
       Move a client to a new certificate, keeping its name, networks, groups, rules and limits.
       Sessions using the old certificate are dropped.
+  rename <name | fingerprint> <new-name> [--keep-rules]
+      Rename a client, keeping everything else; its old name stays reserved for its certificate.
+      Rules of other clients and groups that name it are changed to the new name, unless
+      --keep-rules. Wildcard patterns are not changed; it warns about those that stop or start
+      matching it.
   list [--json]
       Show registered clients and groups.
   show <name | fingerprint>
@@ -52,17 +58,24 @@ Permissions (allowlists; see README):
   gen-cert <out-prefix> [--cn <name>] [--san DNS:localhost,IP:127.0.0.1] [--days 365]
       Create a self-signed certificate (<prefix>.pem, <prefix>-key.pem) with openssl.
   serve --cert <server.pem> --key <server-key.pem> [--ca <ca.pem> [--require-ca]] [--host <host>] [--port 8443]
-        [--max-hops 8] [--rate 50 --burst 100] [--allow-expired] [--proxy-protocol]
+        [--max-hops 8] [--rate 50 --burst 100] [--allow-expired] [--proxy-protocol] [--web]
       Run the pub/sub server. --rate and --burst set the default rate limit per agent.
       --allow-expired accepts client certificates outside their validity period.
       --proxy-protocol expects a PROXY protocol header from a proxy in front (nginx: proxy_protocol on;)
       on every connection, and logs the client addresses it carries.
+      --web also serves a web page on the same port, for an admin who signs in with a password and
+      an authenticator app. The first time, the server logs a one-time link for setting them up.
   service install <serve options> [--service gori] [--force]
   service uninstall | status [--service gori]
   service print <serve options>
       Run the server as a systemd service that starts at boot, as the current user (Linux).
       Run it as your normal user; it uses sudo where needed. install takes the same options as
       serve, and running it again replaces them. print shows the unit file without installing.
+  web set-password
+      Change the web admin's password. Asks for it twice, or reads one line from stdin.
+  web reset
+      Remove the web admin's password, authenticator and sign-ins. A server running with --web
+      then logs a new setup link.
 
 Common options:
   --registry <file>   Registry file (default: $GORI_REGISTRY, otherwise ~/.gori/registry.json)
@@ -74,6 +87,7 @@ const OPTIONS = {
   name: { type: 'string' },
   network: { type: 'string', multiple: true },
   force: { type: 'boolean' },
+  'keep-rules': { type: 'boolean' },
   admin: { type: 'boolean' },
   group: { type: 'string', multiple: true },
   replace: { type: 'boolean' },
@@ -92,6 +106,7 @@ const OPTIONS = {
   'require-ca': { type: 'boolean' },
   'allow-expired': { type: 'boolean' },
   'proxy-protocol': { type: 'boolean' },
+  web: { type: 'boolean' },
   'max-hops': { type: 'string' },
   host: { type: 'string' },
   port: { type: 'string' },
@@ -103,6 +118,7 @@ const COMMANDS = {
   register,
   unregister,
   rekey,
+  rename,
   list,
   show,
   allow,
@@ -114,6 +130,7 @@ const COMMANDS = {
   'gen-cert': genCert,
   serve,
   service,
+  web,
 };
 
 async function main(argv) {
@@ -161,6 +178,29 @@ function rekey([target, certOrFingerprint], opts) {
   const entry = editRegistry(opts, (registry) => registry.rekey(target, fingerprint));
   console.log(`"${entry.name}" now uses certificate ${entry.fingerprint}`);
   if (!P.normalizeFingerprint(certOrFingerprint)) warnAboutValidity(fs.readFileSync(certOrFingerprint));
+}
+
+function rename([target, name], opts) {
+  if (!target || !name) throw new UsageError('rename needs a client name or fingerprint and a new name');
+  const { from, effects, updated } = editRegistry(opts, (registry) => {
+    const entry = registry.resolve(target);
+    if (!entry) throw new Error(`no registered client matches "${target}"`);
+    if (entry.name === name) throw new Error(`"${name}" already has that name`);
+    const before = entry.name;
+    const found = registry.renameEffects(before, name);
+    registry.rename(entry.fingerprint, name);
+    return { from: before, effects: found, updated: opts['keep-rules'] ? [] : registry.renameReferences(before, name) };
+  });
+  const show = (items) => items.map(({ subject, kind, pattern }) => `  ${subject} ${kind} ${pattern}`).join('\n');
+  console.log(`renamed "${from}" to "${name}"`);
+  if (updated.length) console.log(`updated rules that named it: ${updated.join(', ')}`);
+  if (opts['keep-rules'] && effects.exact.length) {
+    console.error(`warning: these rules still name "${from}", and no longer apply to it:\n${show(effects.exact)}`);
+  }
+  if (effects.stops.length) {
+    console.error(`warning: these patterns match "${from}" but not "${name}", and no longer apply to it:\n${show(effects.stops)}`);
+  }
+  if (effects.starts.length) console.error(`warning: these patterns now apply to it:\n${show(effects.starts)}`);
 }
 
 function list(_args, opts) {
@@ -288,6 +328,7 @@ async function serve(_args, opts) {
     requireCA: Boolean(opts['require-ca']),
     checkExpiry: !opts['allow-expired'],
     proxyProtocol: Boolean(opts['proxy-protocol']),
+    web: Boolean(opts.web),
     ...(rateLimit && { rateLimit }),
     ...(maxHops !== undefined && { maxHops }),
     host: opts.host,
@@ -305,10 +346,16 @@ async function serve(_args, opts) {
   );
   server.on('denied', ({ name, network, code, message }) => log(`denied ${name} network=${network} ${code}: ${message}`));
   server.on('error', (err) => log(`error: ${err.message}`));
+  server.on('webSetup', ({ url }) => log(`web setup: open ${url} to set up the web admin's password and authenticator`));
+  server.on('web', ({ type, address, reason, detail }) => {
+    const failed = type.endsWith('-failed');
+    const more = failed ? reason : detail;
+    log(`web ${failed ? `${type.slice(0, -7)} failed` : type} from=${address}${more ? `: ${more}` : ''}`);
+  });
   const { address, port } = await server.listen();
   const host = address.includes(':') ? `[${address}]` : address;
-  const proxy = opts['proxy-protocol'] ? ', expecting PROXY protocol' : '';
-  log(`listening on wss://${host}:${port} (registry: ${server.registry.file}${proxy})`);
+  const extras = [opts['proxy-protocol'] && 'expecting PROXY protocol', opts.web && 'with web page'].filter(Boolean);
+  log(`listening on wss://${host}:${port} (registry: ${server.registry.file}${extras.map((e) => `, ${e}`).join('')})`);
   process.on('SIGHUP', () => server.reloadRegistry());
   const stop = () => {
     log('shutting down');
@@ -346,6 +393,7 @@ function service([action], opts) {
   if (opts.rate) serveArgs.push('--rate', opts.rate, '--burst', opts.burst);
   if (opts['allow-expired']) serveArgs.push('--allow-expired');
   if (opts['proxy-protocol']) serveArgs.push('--proxy-protocol');
+  if (opts.web) serveArgs.push('--web');
   const unit = Service.renderUnit({
     user: os.userInfo().username,
     node: process.execPath, // absolute, so the service doesn't depend on PATH (or nvm)
@@ -363,6 +411,60 @@ function service([action], opts) {
   if (P.checkValidity(validity)) console.error('warning: the server certificate is not valid now; agents will refuse to connect');
   else if (validity.notAfter - Date.now() < 30 * 86_400_000) console.error(`warning: the server certificate expires soon, at ${new Date(validity.notAfter).toISOString()}`);
   Service.install({ service: name, unit, registry, force: opts.force });
+}
+
+async function web([action], opts) {
+  const dir = path.dirname(path.resolve(registryPath(opts)));
+  if (action === 'reset') {
+    const removed = WebAuth.resetAuth(dir);
+    if (!removed.length) {
+      console.log(`The web admin isn't set up (no web-*.json files in ${dir}); nothing to remove.`);
+      return;
+    }
+    for (const file of removed) console.log(`removed ${file}`);
+    console.log('A server running with --web now logs a new setup link; others log one when started with --web.');
+    return;
+  }
+  if (action === 'set-password') {
+    const file = await WebAuth.setPassword(dir, await readNewPassword());
+    console.log(`Password changed in ${file}. It applies to the next sign-in; existing sign-ins stay valid.`);
+    return;
+  }
+  throw new UsageError('web needs set-password or reset');
+}
+
+/** Asks for a new password twice without echoing it; reads one line when stdin isn't a terminal. */
+async function readNewPassword() {
+  const readline = require('node:readline/promises');
+  const { Writable } = require('node:stream');
+  const tty = Boolean(process.stdin.isTTY);
+  // readline echoes what's typed to its output, so give it one that can be muted.
+  let muted = false;
+  const output = new Writable({ write: (chunk, _enc, cb) => (muted || process.stdout.write(chunk), cb()) });
+  const rl = readline.createInterface({ input: process.stdin, output, terminal: tty });
+  rl.on('SIGINT', () => {
+    process.stdout.write('\nCancelled; nothing changed.\n');
+    process.exit(130);
+  });
+  const ask = async (prompt) => {
+    if (tty) process.stdout.write(prompt);
+    muted = true;
+    try {
+      return await rl.question('');
+    } finally {
+      muted = false;
+      if (tty) process.stdout.write('\n');
+    }
+  };
+  try {
+    const password = await ask('New password: ');
+    if (tty && (await ask('Repeat it: ')) !== password) throw new Error('the passwords did not match; nothing changed');
+    return password;
+  } catch (err) {
+    throw err.code === 'ABORT_ERR' ? new Error('cancelled; nothing changed') : err;
+  } finally {
+    rl.close();
+  }
 }
 
 /** Prints a certificate's expiry, with a warning when it can't connect now or will soon stop. */

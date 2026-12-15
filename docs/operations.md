@@ -1,8 +1,8 @@
 # Operating gori
 
 This guide is for running a gori server that other people's agents depend on. It covers:
-- **Setup:** installing gori as a service, managing the registry on a running server, and running
-  behind a proxy.
+- **Setup:** installing gori as a service, managing the registry on a running server, running
+  behind a proxy, and the web page.
 - **Certificates:** rotating them before they expire.
 - **Keeping it running:** backups, monitoring, capacity, upgrades, and a security checklist.
 
@@ -154,6 +154,12 @@ gori-admin show writer
   agent take turns through a lock file, so neither overwrites the other's change.
 - **A stuck lock:** if a CLI command reports that the registry is locked, another command is
   running, or one crashed. A lock older than 10 s is taken over automatically.
+- **Renaming an agent:** `gori-admin rename writer author`. Rules match agents by name, so it also
+  changes rules of other agents and groups that name it exactly (`call writer:draft`,
+  `send writer`), unless `--keep-rules`, and warns about wildcard patterns that stop or start
+  matching it (`writ*`, `auth*`), which it leaves alone. A connected agent stays connected under
+  its new name. The old name stays reserved for its certificate, so admin agents can't give it to
+  another agent that old rules might still trust.
 - **No raw edits:** don't edit the file by hand while the server runs. If you must, write it in one
   go and check that `journalctl` shows `registry reloaded`, not `registry reload failed`. On a
   failed reload the server keeps the previous contents.
@@ -359,6 +365,157 @@ their certificate, never by address.
   client certificate in a header is not supported either: gori would have to trust that header,
   and anything that reached gori without going through the proxy could then claim to be any agent.
 
+## The web page
+
+With `--web`, the server also serves a web page on its own port, for one admin who signs in with a
+password and a code from an authenticator app. Agents connect as before; the server tells the two
+apart by the WebSocket upgrade header.
+
+The page lists every registered agent, and shows which are connected, in which networks, from
+which address, and with which methods. It can add, remove and rename agents, change their networks, edit
+their rules and limits, grant and revoke admin rights, and manage groups; see [Manage agents](#manage-agents). The web admin manages the whole server, like the CLI:
+every network and every agent.
+
+### Set it up
+
+1. **Turn it on.** Add `--web` to the server's options, for a service by running
+   `gori service install` again with the same options plus `--web`:
+
+   ```bash
+   gori service install --cert server.pem --key server-key.pem --host 127.0.0.1 --port 8443 --web
+   ```
+
+2. **Find the setup link.** Until the admin is set up, the server writes a one-time link to its log
+   when it starts:
+
+   ```bash
+   journalctl -u gori | grep 'web setup'
+   # web setup: open https://hub.example.com/#setup=3f2c… to set up the web admin's password and authenticator
+   ```
+
+   The host in the link is the first DNS name in the server's certificate. Behind a proxy that
+   sends the PROXY protocol, the link leaves out the port, because browsers come in through the
+   proxy's port 443; otherwise it has gori's own port. If browsers reach gori some other way,
+   change the host and port and keep the `#setup=…` part.
+
+3. **Open it,** scan the QR code with an authenticator app (Google Authenticator, 1Password,
+   Authy, …), choose a password of at least 12 characters, and enter the app's code. You're then
+   signed in, and the link stops working.
+
+Until setup is done, only someone who can read the server's log can set it up, so whoever finds
+the page first can't claim it. A restart makes a new link and invalidates the old one.
+
+Browsers check the server certificate like any website. With a self-signed certificate from
+`gori gen-cert`, they warn on every visit; a certificate from a public CA, such as Let's Encrypt,
+for gori's hostname avoids that. Agents that trusted the self-signed certificate through `ca` then
+need the new certificate's CA instead, which Node.js and Python already trust when `ca` is left out.
+
+### Sign-in
+
+- **Every sign-in needs both** the password and a current code from the app. A code works once.
+- **A sign-in lasts 30 days,** in a cookie that only this server's page gets (`HttpOnly`, `Secure`,
+  `SameSite=Strict`). Signing out ends it.
+- **Failed attempts lock out the address they came from:** after 5 failures, for 1 second, then
+  doubling up to an hour. A right password with a wrong code also counts towards a lockout of
+  everyone after 3 failures, which survives restarts. So guessing passwords locks out only the
+  guesser, and the 6-digit code can't be guessed even from many addresses.
+- **Behind a proxy, use `--proxy-protocol`.** Without it, every browser seems to come from the
+  proxy's address, so one person's failures lock everyone out.
+
+The log records each step, with the browser's address:
+
+```
+web setup from=203.0.113.7
+web login from=203.0.113.7
+web login failed from=198.51.100.4: Wrong password or code
+web logout from=203.0.113.7
+```
+
+### Manage agents
+
+The list updates every few seconds. Filter it by network, and click an agent for its full
+fingerprint, when and by whom it was registered, its permissions and rate limit, and, while it's
+connected, its certificate's expiry and its methods.
+
+- **Add agent** asks for a name, one or more networks, optional groups, and the agent's identity:
+  its certificate file (the `.pem`, not the key), or its fingerprint
+  (`gori fingerprint agent.pem` on the agent's machine). It's the web equivalent of
+  `gori register`, and can also make the agent an admin. The page warns when the certificate has
+  expired or expires within 30 days.
+- **Remove** is `gori unregister`: the agent is disconnected right away, and its rules, groups and
+  limits are deleted.
+- **Edit rules and limits** sets the agent's own [permissions](../README.md#permissions): for each
+  rule kind, *Anything* (no rule), *Only these* patterns, or *Nothing*, and its rate limit, custom
+  or the server default. It's `gori allow` and `gori limit`. The agent's groups' rules show
+  alongside, with what the agent may do in effect, since they add to its own. Changes apply at
+  once, also to a connected agent: subscriptions that are no longer allowed are dropped.
+- **Rename**, next to an agent's name in its details, is `gori rename`. Rules match agents by name,
+  so the dialog lists the rules this affects, of every agent and group: those that name it exactly, which
+  it changes to the new name unless you untick that, and wildcard patterns that would stop or start
+  matching it, which it leaves alone. A connected agent stays connected and is seen under its new
+  name at once. The old name stays reserved for its certificate, so admin agents can't give it to
+  another agent that old rules might still trust.
+- **Change**, next to *Networks* in an agent's details, sets the networks it belongs to, like
+  re-registering it with `gori register … --force`, which keeps its groups, rules, limits and admin
+  rights. It must keep at least one; to take an agent off the server, remove it. If it's connected in a network it leaves, the page warns first, and that
+  connection is closed right away.
+- **Make admin** and **Revoke**, next to *Admin* in an agent's details, are `gori admin grant` and
+  `gori admin revoke`: an admin may manage the agents of its network over the network, through the
+  `gori` server agent (see [Managing agents over the network](../README.md#managing-agents-over-the-network)).
+  This applies at once, also to a connected agent.
+
+**Groups**, the page's second view, lists each group with its members and rules.
+
+- **New group** and **Edit** set a group's members, by clicking agents, and its rules, the same way
+  as an agent's. It's `gori group join`/`leave` and `gori allow @group`. A group's rules add to each
+  member's own; the agent's details show which rules come from which group.
+- **Delete** is `gori group remove`: the group's rules are deleted and its members leave it. The
+  agents stay registered.
+
+A group exists while it has members or rules, so a group without rules is just a label, and the
+registry gets no rules entry for it.
+
+Changes from the page and the CLI go through the registry's lock file, so they never overwrite each other. If an agent or group was
+changed some other way while its editor was open, saving is refused rather than undoing that
+change. The log records each change:
+
+```
+web register from=203.0.113.7: "summarizer" (3f2c…) in research
+web permissions from=203.0.113.7: "summarizer" subscribe: tasks.*; limits: 10/s, burst 20
+web group from=203.0.113.7: @reviewers joined: critic summarizer; from: @leads
+web remove-group from=203.0.113.7: @reviewers
+web grant-admin from=203.0.113.7: "planner" (61d5…)
+web networks from=203.0.113.7: "planner" added to: lab; removed from: research
+web rename from=203.0.113.7: "critic" to "reviewer" (ec0c…); updated rules: planner call, planner send
+web unregister from=203.0.113.7: "writer" (9a1b…)
+```
+
+### Change the password, or start over
+
+Run these on the server, as the user the server runs as, with the same `--registry` (or
+`$GORI_REGISTRY`) as the server. Neither needs a restart.
+
+```bash
+gori web set-password   # asks twice; existing sign-ins stay valid
+gori web reset          # removes the password, the authenticator and all sign-ins
+```
+
+After `gori web reset`, the running server logs a new setup link. Use it to set up again, for
+example after losing the phone with the authenticator app.
+
+### Files
+
+The admin is kept in three files next to the registry, readable by their owner only:
+
+| File | Holds |
+|---|---|
+| `web-auth.json` | The password, hashed with scrypt, and the authenticator's secret. |
+| `web-sessions.json` | One entry per sign-in, with a hash of its cookie, so the file can't be used to sign in. |
+| `web-throttle.json` | The lockout of everyone, if there is one. |
+
+`webDir` (programmatic use) puts them elsewhere. The authenticator's secret is stored as is,
+because the server needs it to check codes: treat `web-auth.json` like the server's private key.
+
 ## Certificates
 
 ### Watch expiry
@@ -416,7 +573,8 @@ revocation list: the registry is the list.
 
 ## Backups
 
-Back up the registry file. That's all the lasting state there is.
+Back up the registry file. With `--web`, also back up `web-auth.json` next to it, or set up the
+web admin again after a restore; the other `web-*.json` files can be lost.
 - **Copying:** writes replace the file in one step, so `cp /var/lib/gori/registry.json backup/` is
   always consistent, even while the server runs.
 - **Restoring:** copy the file back. The server reloads it, closes connections of agents that the
@@ -436,6 +594,10 @@ Back up the registry file. That's all the lasting state there is.
 | `registry reloaded` | The registry was re-read. |
 | `registry <method> by <admin> network=<net>: <agents>` | An admin changed the registry through `gori`. This is your audit trail; keep these logs. |
 | `denied <agent> network=<net> <code>: <message>` | The server refused something. See below. |
+| `web setup: open <link> …` | The web admin isn't set up; see [Set it up](#set-it-up). |
+| `web setup from=<address>`, `web login from=<address>`, `web logout from=<address>` | The web admin set up, signed in or signed out. |
+| `web register from=<address>: "<agent>" (<fingerprint>) in <networks>`, `web unregister from=<address>: …`, `web permissions from=<address>: "<agent>" <changes>`, `web group from=<address>: @<group> <changes>`, `web remove-group from=<address>: @<group>`, `web grant-admin from=<address>: "<agent>" (<fingerprint>)`, `web revoke-admin …`, `web networks from=<address>: "<agent>" <changes>`, `web rename from=<address>: "<old>" to "<new>" (<fingerprint>)[; updated rules: …]` | The web admin added, removed or renamed an agent, changed its networks, rules or limits, granted or revoked its admin rights, or changed or deleted a group. Like `registry … by …`, this is your audit trail. |
+| `web login failed from=<address>: <reason>` | A failed sign-in. Many of them mean someone is guessing; see [Sign-in](#sign-in). |
 | `error: <message>` | Something went wrong, for example `registry reload failed, keeping previous contents: …`, or with `--proxy-protocol`, `dropped a connection from …` (see [Real client addresses](#real-client-addresses)). |
 
 Worth alerting on:
@@ -503,6 +665,8 @@ beyond that, measure before you rely on it. Benchmarks and a soak test are on th
   `gori allow planner call 'gori:register' 'gori:unregister' 'gori:list' 'writer:*'` lets the
   planner use only those three admin methods. A `call` rule is an allowlist, so it must also name
   every other agent the planner calls (`writer:*` here). Read the `registry … by …` log lines.
+- **With `--web`,** use a long password from a password manager, and treat `web-auth.json` like
+  the server's private key. Watch for `web login failed` lines.
 - **Give sensitive agents a `from` rule,** so that only the agents that should reach them can.
 - **Remember what gori doesn't protect:** the server sees all messages in the clear, and the hop
   limit trusts what clients report. See [SECURITY.md](../SECURITY.md) and

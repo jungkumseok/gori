@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const P = require('./protocol');
-const { RULE_KINDS, Policy, checkRules } = require('./permissions');
+const { RULE_KINDS, AGENT_KINDS, Policy, checkRules, glob, agentPattern, renamePattern } = require('./permissions');
 
 const REGISTRY_VERSION = 1;
 /** A lock file older than this is left over from a crashed process, and is taken over. */
@@ -269,6 +269,77 @@ class Registry {
     this._retire(entry);
     this._policies.clear();
     return entry;
+  }
+
+  /**
+   * Renames a client, keeping everything else. Its old name stays reserved for its certificate,
+   * like a removed client's, so it can't be handed to another certificate by an admin agent.
+   * Rules that name it are not changed.
+   */
+  rename(target, name) {
+    const entry = this._mustResolve(target);
+    if (name === entry.name) return entry;
+    const renamed = makeEntry({ ...entry, name });
+    const owner = this._names.get(name);
+    if (owner !== undefined) throw new Error(`name "${name}" is already taken`);
+    this._names.delete(entry.name);
+    this._retire(entry);
+    this._names.set(name, entry.fingerprint);
+    this._retired.delete(name);
+    this._clients.set(entry.fingerprint, renamed);
+    this._policies.clear();
+    return renamed;
+  }
+
+  /**
+   * How renaming agent `from` to `to` bears on the rules of agents and groups, which match agents
+   * by name: `exact` patterns name `from`; `stops` are wildcards that match `from` but not `to`;
+   * `starts` are wildcards that match `to` but not `from`. Each item is { subject, kind, pattern },
+   * where subject is an agent's name or "@group".
+   */
+  renameEffects(from, to) {
+    const effects = { exact: [], stops: [], starts: [] };
+    for (const { subject, allow } of this._ruleSubjects()) {
+      for (const kind of AGENT_KINDS) {
+        for (const pattern of allow[kind] ?? []) {
+          const agent = agentPattern(kind, pattern);
+          if (agent.startsWith('@')) continue;
+          const item = { subject, kind, pattern };
+          const before = glob(agent)(from);
+          const after = glob(agent)(to);
+          if (agent === from) effects.exact.push(item);
+          else if (before && !after) effects.stops.push(item);
+          else if (!before && after) effects.starts.push(item);
+        }
+      }
+    }
+    return effects;
+  }
+
+  /**
+   * Changes the rule patterns, of agents and groups, that name agent `from` exactly to name `to`,
+   * as after a rename. Wildcards are left alone. Returns the changed rules as "<subject> <kind>".
+   */
+  renameReferences(from, to) {
+    const changed = [];
+    for (const { subject, target, allow } of this._ruleSubjects()) {
+      for (const kind of AGENT_KINDS) {
+        const patterns = allow[kind];
+        if (!patterns) continue;
+        const next = [...new Set(patterns.map((p) => renamePattern(kind, p, from, to)))];
+        if (next.length === patterns.length && next.every((p, i) => p === patterns[i])) continue;
+        this.allow(target, kind, next, { replace: true });
+        changed.push(`${subject} ${kind}`);
+      }
+    }
+    return changed;
+  }
+
+  _ruleSubjects() {
+    return [
+      ...this.list().map((e) => ({ subject: e.name, target: e.fingerprint, allow: e.allow ?? {} })),
+      ...[...this._groups].map(([name, { allow }]) => ({ subject: `@${name}`, target: `@${name}`, allow })),
+    ];
   }
 
   /** The retired name's last certificate, if `name` belonged to a removed client. */

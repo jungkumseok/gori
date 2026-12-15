@@ -10,6 +10,7 @@ import {
   PubsubServerOptions,
   Registry,
   RemoteError,
+  RenameEffect,
 } from '../..';
 
 export async function client(c: PubsubClient) {
@@ -36,6 +37,8 @@ export async function client(c: PubsubClient) {
 export function server(s: PubsubServer, r: Registry) {
   s.on('denied', ({ code, name }) => code + name);
   s.on('connect', ({ certExpiresAt }) => certExpiresAt.toFixed());
+  s.on('webSetup', ({ url }) => url.toUpperCase());
+  s.on('web', ({ type, address }) => `${type} ${address}`);
   s.on('registryChange', ({ by, network, method, agents }) => [by.name, network, method, ...agents]);
   const options: PubsubServerOptions = {
     cert: '',
@@ -66,6 +69,10 @@ export function registry(r: Registry) {
   r.addNetwork('x', 'n');
   r.setAdmin('x', true);
   r.rekey('x', 'f').fingerprint;
+  r.rename('x', 'y').name;
+  const effects: RenameEffect[] = r.renameEffects('x', 'y').stops;
+  r.renameReferences('x', 'y').join();
+  void effects;
   const count: number = r.update((reg) => reg.list().length);
   r.withLock(() => undefined, { timeout: 100 });
   const retired: string | undefined = r.retired('x')?.fingerprint;

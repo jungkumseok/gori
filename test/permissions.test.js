@@ -178,6 +178,40 @@ describe('permissions', () => {
     assert.throws(() => registry.rekey('planner', fp(5)), /already uses/);
   });
 
+  it('renames a client, keeping the old name reserved for its certificate', () => {
+    registry.setLimits('planner', { rate: 3, burst: 4 });
+    const before = entry('planner');
+    const renamed = registry.rename('planner', 'lead');
+    assert.equal(registry.getByName('planner'), undefined);
+    assert.deepEqual(renamed, { ...before, name: 'lead' });
+    assert.equal(registry.retired('planner').fingerprint, fp(1));
+    assert.equal(registry.retired('lead'), undefined);
+    assert.throws(() => registry.rename('lead', 'writer'), /name "writer" is already taken/);
+    assert.throws(() => registry.rename('lead', 'GORI'), /reserved for the server agent/);
+    assert.throws(() => registry.rename('lead', 'no spaces'), /invalid name/);
+    registry.rename('lead', 'planner');
+    assert.equal(registry.retired('planner'), undefined);
+    assert.equal(registry.retired('lead').fingerprint, fp(1));
+  });
+
+  it('finds and updates the rules that name a client being renamed', () => {
+    registry.allow('writer', 'call', ['planner:plan', 'planner', 'plan*', 'lead*', '@leads:*']);
+    registry.allow('writer', 'send', ['planner', 'lead']);
+    registry.allow('@leads', 'from', ['planner']);
+    const effects = registry.renameEffects('planner', 'lead');
+    assert.deepEqual(effects.exact.map((e) => `${e.subject} ${e.kind} ${e.pattern}`), [
+      'writer call planner:plan', 'writer call planner', 'writer send planner', '@leads from planner',
+    ]);
+    assert.deepEqual(effects.stops.map((e) => e.pattern), ['plan*']);
+    assert.deepEqual(effects.starts.map((e) => e.pattern), ['lead*', 'lead']); // a rule naming the new name starts to apply
+    registry.rename('planner', 'lead');
+    assert.deepEqual(registry.renameReferences('planner', 'lead'), ['writer call', 'writer send', '@leads from']);
+    assert.deepEqual(entry('writer').allow.call, ['lead:plan', 'lead', 'plan*', 'lead*', '@leads:*']);
+    assert.deepEqual(entry('writer').allow.send, ['lead']); // the two now name the same agent
+    assert.deepEqual(registry.listGroups().find((g) => g.name === 'leads').allow.from, ['lead']);
+    assert.deepEqual(registry.renameReferences('planner', 'lead'), []);
+  });
+
   it('adds and removes networks', () => {
     registry.addNetwork('writer', 'm');
     assert.deepEqual(entry('writer').networks, ['n', 'm']);

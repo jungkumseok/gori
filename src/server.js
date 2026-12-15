@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const path = require('node:path');
 const net = require('node:net');
 const { EventEmitter } = require('node:events');
 const { WebSocket, WebSocketServer } = require('ws');
@@ -11,6 +12,8 @@ const P = require('./protocol');
 const { Registry, defaultRegistryPath } = require('./registry');
 const { ServerAgent, AdminError } = require('./admin');
 const { readProxyHeader } = require('./proxy-protocol');
+const { WebAuth } = require('./web/auth');
+const { createWebHandler } = require('./web/handler');
 
 /**
  * Pub/sub hub. Clients authenticate with a TLS client certificate whose SHA-256 fingerprint
@@ -20,7 +23,11 @@ const { readProxyHeader } = require('./proxy-protocol');
  * Admins (registry entries with `admin: true`) can also manage the registry over the network, by
  * calling the built-in server agent "gori" (see admin.js).
  *
- * Events: 'listening', 'connect', 'disconnect', 'denied', 'registryReload', 'registryChange', 'error'.
+ * With `web`, it also serves a web page on the same port, for an admin who signs in with a password
+ * and an authenticator app (see web/).
+ *
+ * Events: 'listening', 'connect', 'disconnect', 'denied', 'registryReload', 'registryChange',
+ * 'webSetup', 'web', 'error'.
  */
 class PubsubServer extends EventEmitter {
   constructor(options = {}) {
@@ -55,6 +62,12 @@ class PubsubServer extends EventEmitter {
       proxyProtocol: false,
       // How long a connection may take to send its PROXY protocol header.
       proxyHeaderTimeout: 10_000,
+      // Serve the web page, for the web admin, on the same port.
+      web: false,
+      // Folder for the web admin's files; by default the registry's folder.
+      webDir: undefined,
+      // How long a web sign-in lasts.
+      webSessionTtl: 30 * 86_400_000,
       ...options,
     };
     if (this.options.requireCA && !this.options.ca) throw new TypeError('"requireCA" needs "ca"');
@@ -84,10 +97,19 @@ class PubsubServer extends EventEmitter {
     // The handshake still proves possession of the private key; authorization is the
     // fingerprint lookup in _onUpgrade.
     const server = https.createServer({ cert, key, ca, requestCert: true, rejectUnauthorized: false });
-    server.on('request', (req, res) => {
-      res.writeHead(426, { Connection: 'close', 'Content-Type': 'text/plain' });
-      res.end('WebSocket upgrade required\n');
-    });
+    if (this.options.web) {
+      this.web = new WebAuth({
+        dir: this.options.webDir ?? path.dirname(this.registry.file),
+        account: this._hostname(),
+        sessionTtlMs: this.options.webSessionTtl,
+        onSetupToken: (token) => this._announceSetup(token),
+      });
+    } else {
+      server.on('request', (req, res) => {
+        res.writeHead(426, { Connection: 'close', 'Content-Type': 'text/plain' });
+        res.end('WebSocket upgrade required\n');
+      });
+    }
     server.on('upgrade', (req, socket, head) => this._onUpgrade(req, socket, head));
     const listener = this.options.proxyProtocol ? net.createServer((socket) => this._onProxyConnection(socket, server)) : server;
     await new Promise((resolve, reject) => {
@@ -99,6 +121,16 @@ class PubsubServer extends EventEmitter {
     });
     this._https = server;
     this._listener = listener;
+    if (this.web) {
+      server.on('request', createWebHandler({
+        auth: this.web,
+        server: this,
+        port: this.address().port,
+        clientAddress: (req) => this._clientAddress(req.socket),
+        onEvent: (event) => this.emit('web', event),
+        onError: (err) => this._report(err),
+      }));
+    }
     this._wss = new WebSocketServer({ noServer: true, maxPayload });
     fs.watchFile(
       this.registry.file,
@@ -112,7 +144,26 @@ class PubsubServer extends EventEmitter {
     }, this.options.heartbeatInterval);
     this._heartbeat.unref();
     this.emit('listening', this.address());
+    // On the next turn, so that the setup link is logged after whatever the caller logs once
+    // listen() resolves, such as "listening on …".
+    if (this.web?.setupToken) setImmediate(() => this.web?.setupToken && this._announceSetup(this.web.setupToken));
     return this.address();
+  }
+
+  /** The server's hostname: the first DNS name in its certificate, otherwise its common name. */
+  _hostname() {
+    const x509 = new crypto.X509Certificate(this.options.cert);
+    const dns = (x509.subjectAltName ?? '').split(', ').find((name) => name.startsWith('DNS:'));
+    if (dns) return dns.slice(4);
+    return /(?:^|\n)CN=([^\n]+)/.exec(x509.subject)?.[1] ?? 'localhost';
+  }
+
+  /** Emits 'webSetup' with the one-time link for setting up the web admin. */
+  _announceSetup(token) {
+    // Behind a proxy (PROXY protocol), browsers reach the server on the proxy's port, usually 443.
+    const port = this.options.proxyProtocol ? 443 : this.address().port;
+    const url = `https://${this._hostname()}${port === 443 ? '' : `:${port}`}/#setup=${token}`;
+    this.emit('webSetup', { token, url });
   }
 
   address() {
@@ -122,12 +173,15 @@ class PubsubServer extends EventEmitter {
   async close() {
     const server = this._listener;
     if (!server) return;
+    const httpsServer = this._https;
     this._https = null;
     this._listener = null;
     for (const socket of this._pendingProxy) socket.destroy();
     fs.unwatchFile(this.registry.file, this._onRegistryFileChange);
     clearInterval(this._heartbeat);
     const closed = new Promise((resolve) => server.close(() => resolve()));
+    // Browsers keep idle HTTP connections open; close them, or close() would wait for them.
+    httpsServer.closeIdleConnections();
     await Promise.all(
       [...this._conns].map(
         (conn) =>
@@ -252,6 +306,8 @@ class PubsubServer extends EventEmitter {
       network,
       echo,
       certExpiresAt,
+      address,
+      connectedAt: Date.now(),
       inbox: P.inboxOf(entry.fingerprint),
       topics: new Set(),
       description: undefined,
