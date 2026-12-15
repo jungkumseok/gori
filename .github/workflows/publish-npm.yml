@@ -1,0 +1,52 @@
+name: Publish npm package
+
+# Pushing a tag like v0.4.0 publishes gori-server to npm. Running the workflow by hand
+# (Actions → Publish npm package → Run workflow) does everything but the upload (npm publish
+# --dry-run). It uses npm Trusted Publishing, so no npm token is stored in the repository.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/gori-server
+    permissions:
+      contents: read
+      id-token: write # for Trusted Publishing and provenance
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          # No dependency cache in a release job: a poisoned cache could end up in the package.
+          package-manager-cache: false
+      # Trusted Publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@11
+      - name: Check that the tag matches the package version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in package.json"
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run typecheck
+      # prepublishOnly runs the test suite first. A prerelease version (0.4.0-rc.1) is published
+      # under the "next" dist-tag, so that "npm install gori-server" keeps getting the latest release.
+      - name: Publish
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          args=()
+          if [[ "$version" == *-* ]]; then args+=(--tag next); fi
+          if [ "$GITHUB_EVENT_NAME" != push ]; then args+=(--dry-run); fi
+          npm publish "${args[@]}"

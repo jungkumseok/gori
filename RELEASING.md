@@ -13,19 +13,52 @@ list them in the changelog.
 
 ## npm: `gori-server`
 
-1. Set the version (`npm version 0.2.0 --no-git-tag-version`) and update `CHANGELOG.md`.
+Publishing runs in GitHub Actions ([publish-npm.yml](.github/workflows/publish-npm.yml)) with
+[Trusted Publishing](https://docs.npmjs.com/trusted-publishers): npm trusts that workflow in this
+repository, so there is no npm token to store, renew or leak.
+
+### One-time setup
+
+1. On npmjs.com, open the `gori-server` package → Settings → Trusted Publisher, choose GitHub
+   Actions, and enter:
+   - Organization or user: `jungkumseok`
+   - Repository: `gori`
+   - Workflow filename: `publish-npm.yml`
+   - Environment name: `npm`
+   - Allowed actions: allow `npm publish`. New trusted publishers allow only `npm stage publish`
+     unless you change this, and the workflow runs `npm publish`.
+
+   Complete the first release through the workflow within 2 days of saving this, or npm drops the
+   trusted publisher and you have to add it again. npm doesn't check the fields when you save them,
+   and they are case-sensitive: a typo shows up only as a failed publish.
+2. On GitHub, open Settings → Environments and create `npm`. GitHub would create it on first use,
+   but creating it first lets you add protection rules, for example requiring your approval before
+   each upload, or allowing only tags that match `v*`.
+3. Optionally, once a release has gone through the workflow, go back to the package's Settings and
+   under Publishing access choose to require two-factor authentication and disallow tokens. Trusted
+   Publishing keeps working, and nobody can publish with a stolen token.
+
+### Each release
+
+1. Set the version (`npm version 0.4.0 --no-git-tag-version`) and update `CHANGELOG.md`.
 2. Commit, push, and wait for CI to pass.
-3. Publish. `prepublishOnly` runs the test suite first:
+3. Optionally, try it without publishing: Actions → Publish npm package → Run workflow. It runs
+   everything up to `npm publish --dry-run`.
+4. Tag the release. The push starts the upload to npm:
 
    ```bash
-   npm publish
+   git tag v0.4.0 && git push origin v0.4.0
    ```
 
-4. Tag the release:
+Before uploading, the workflow checks that the tag matches the version in `package.json`, and runs
+the typecheck and the test suite. If any of that fails, nothing is uploaded; fix it, delete the tag
+(`git push origin :v0.4.0`, `git tag -d v0.4.0`), and tag again. The package gets a provenance
+statement automatically, linking it to the workflow run that built it. A prerelease version such as
+`0.4.0-rc.1` is published under the `next` dist-tag, so `npm install gori-server` keeps installing
+the latest release.
 
-   ```bash
-   git tag v0.2.0 && git push origin v0.2.0
-   ```
+To publish by hand instead, for example if GitHub Actions is down: `npm login`, then
+`npm publish`, which runs the test suite first.
 
 ## PyPI: `gori`
 
